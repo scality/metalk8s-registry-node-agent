@@ -133,6 +133,7 @@ This layout keeps the **domain** and **use cases** pure Go (no Kubernetes, no HT
 | FS watcher               | `FileSystemWatcher`  | Background loop, started at boot  |
 | Mount-table watcher      | `mountwatcher.FileSystem` | Background loop, started at boot; stopped *before* `filenameChan` closes |
 | File-event listener      | `controller.FileEvents` | Triggers reconciles from FS events |
+| TLS file watchers (×6)   | controller-runtime mgr | Added with `mgr.Add`, stopped with the manager. Key pairs (`certwatcher`) and CA bundles (`capool.Watcher`, read every 10 s) |
 
 Inter-goroutine communication is performed exclusively through three typed channels created in `main()` (`filenameChan`, `reconcileChan`, `deleteChan`), keeping the dependency container immutable after wiring. The mount-table watcher reuses the existing `filenameChan` rather than introducing a fourth channel — it is therefore shut down first (via `StopWatchMounts`) so that `filenameChan` is never closed while a producer is still writing to it.
 
@@ -456,7 +457,9 @@ The agent assumes **strict per-archive serialisation**:
 | Tampering of CRs      | CEL `XValidation: "self == oldSelf"` on every meaningful field; webhook as defence in depth. |
 | Privilege of pod      | Runs only on labelled nodes via the operator's `StatefulSet` node selector.  |
 
-The agent never trusts a peer's `status.url` blindly: chunks fetched from that URL are validated both per-chunk (`Content-Digest`) and end-to-end (`ValidateArchive`).
+The agent never trusts a peer's `status.url` blindly. The peer server certificate must be issued by the internal CA and match the host of that URL (an IP SAN for `DOWNLOAD_HOST`). Chunks fetched from that URL are then validated both per-chunk (`Content-Digest`) and end-to-end (`ValidateArchive`).
+
+When a CA file is not valid (unreadable, or no certificate), the agent logs an error and keeps the previous CA pool.
 
 ## 12. Observability
 
