@@ -19,7 +19,7 @@ jobs:
 
   create-release:
     needs: build
-    uses: scality/workflows/.github/workflows/promote.yaml@91619d883650e6238f517757f7b978757c2cb086 # v2.12.1
+    uses: scality/workflows/.github/workflows/promote.yaml@91aee0c99e53989728f014997d548d1222911847 # v2.14.1
     permissions:
       contents: write
 
