@@ -1,0 +1,28 @@
+# The manager image is distroless: it has no shell nor mount/umount tools.
+# The e2e tests run their commands (sh, test, mount, umount...) in this
+# sidecar instead. It shares the agent volumes with Bidirectional
+# propagation, so it sees the agent mounts and an unmount done here
+# propagates back to the manager container.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: metalk8s-registry-node-agent-controller-manager
+spec:
+  template:
+    metadata:
+      annotations:
+        kubectl.kubernetes.io/default-container: manager
+    spec:
+      containers:
+        - name: e2e-tools
+          image: busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+          command: ["sh", "-c", "trap 'exit 0' TERM; while true; do sleep 5 & wait; done"]
+          securityContext:
+            privileged: true # Required for umount and Bidirectional propagation
+          volumeMounts:
+            - mountPath: /archives
+              name: metalk8s-registry-node-agent-archives
+              mountPropagation: Bidirectional
+            - mountPath: /solutions
+              name: metalk8s-registry-node-agent-solutions
+              mountPropagation: Bidirectional

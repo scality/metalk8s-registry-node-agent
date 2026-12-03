@@ -10,7 +10,7 @@ ARG TARGETOS
 ARG TARGETARCH
 ARG APPLICATION_VERSION=dev
 
-RUN apk add --no-cache git
+RUN apk add --no-cache git libcap
 WORKDIR /workspace
 # Copy the Go Modules manifests
 COPY go.mod go.mod
@@ -30,6 +30,9 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o manager \
     -ldflags "-X 'github.com/scality/metalk8s-registry-node-agent/cmd/config.ApplicationVersion=${APPLICATION_VERSION}'" \
     cmd/main.go
+# Capabilities required to create loop devices and mount/umount files.
+# Set here because the final image has no setcap; COPY keeps them.
+RUN setcap 'cap_sys_admin,cap_mknod=+ep' manager
 
 ################################################
 ########### Build the setup binary #############
@@ -55,19 +58,13 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o se
 ################################################
 ########### Build the final image ##############
 ################################################
-# Use Alpine as minimal base image with mount/umount utilities
-# Alpine includes util-linux package with mount/umount by default
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+# Use distroless as minimal base image to package the manager binary.
+# The agent mounts the archives with syscalls, it needs no mount/umount tools.
+# Refer to https://github.com/GoogleContainerTools/distroless for more details
+FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 WORKDIR /
-# Install util-linux for mount/umount utilities, libcap for capabilities
-# and ca-certificates for HTTPS connections
-RUN apk add --no-cache util-linux ca-certificates libcap && \
-    # Create non-root user matching the distroless nonroot user (even if we use alpine as base image)
-    adduser -D -u 65532 -g 65532 nonroot
 COPY --from=builder /workspace/manager .
 COPY --from=builder-setup /workspace/setup .
-# capabilities required to create loop devices and mount/umount files
-RUN setcap 'cap_sys_admin,cap_mknod=+ep' /manager
 USER 65532:65532
 
 ENTRYPOINT ["/manager"]
