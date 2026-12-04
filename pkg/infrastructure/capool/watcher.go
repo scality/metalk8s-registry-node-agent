@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -28,10 +27,7 @@ type Watcher struct {
 	interval time.Duration
 	logger   *slog.Logger
 
-	pool atomic.Pointer[x509.CertPool]
-
-	// mu protects lastPEM.
-	mu      sync.Mutex
+	pool    atomic.Pointer[x509.CertPool]
 	lastPEM []byte
 }
 
@@ -64,6 +60,7 @@ func (w *Watcher) Pool() *x509.CertPool {
 
 // Start reads the CA bundle file at each interval until ctx is done.
 // An invalid content is logged and the previous pool is kept.
+// It must be called only once.
 func (w *Watcher) Start(ctx context.Context) error {
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
@@ -178,9 +175,6 @@ func (w *Watcher) reload() (bool, error) {
 			errors.CausedBy(err),
 		)
 	}
-
-	w.mu.Lock()
-	defer w.mu.Unlock()
 
 	if w.lastPEM != nil && bytes.Equal(w.lastPEM, content) {
 		return false, nil
