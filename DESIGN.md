@@ -133,6 +133,7 @@ This layout keeps the **domain** and **use cases** pure Go (no Kubernetes, no HT
 | FS watcher               | `FileSystemWatcher`  | Background loop, started at boot  |
 | Mount-table watcher      | `mountwatcher.FileSystem` | Background loop, started at boot; stopped *before* `filenameChan` closes |
 | File-event listener      | `controller.FileEvents` | Triggers reconciles from FS events |
+| TLS file watchers (×6)   | controller-runtime mgr | Added with `mgr.Add`, stopped with the manager. Key pairs (`certwatcher`) and CA bundles (`capool.Watcher`, read every 10 s) |
 
 Inter-goroutine communication is performed exclusively through three typed channels created in `main()` (`filenameChan`, `reconcileChan`, `deleteChan`), keeping the dependency container immutable after wiring. The mount-table watcher reuses the existing `filenameChan` rather than introducing a fourth channel — it is therefore shut down first (via `StopWatchMounts`) so that `filenameChan` is never closed while a producer is still writing to it.
 
@@ -449,14 +450,16 @@ The agent assumes **strict per-archive serialisation**:
 | Concern               | Mitigation                                                                 |
 |-----------------------|----------------------------------------------------------------------------|
 | Confidentiality       | TLS on both APIs.      |
-| Authentication        | mTLS on both APIs; client CAs are operator-supplied and rotated by `cert-manager`. |
+| Authentication        | mTLS on both APIs; client CAs are operator-supplied and rotated by `cert-manager`. Key pairs and CA files are reloaded without a restart. |
 | Authorization         | Kubernetes RBAC for NSA + status + finalizers (kubebuilder markers in the controller). |
 | Integrity (at rest)   | SHA-256 of the full archive recomputed by `ValidateArchive`.               |
 | Integrity (on wire)   | Per-chunk SHA-256 in the `Content-Digest` trailer (RFC 9530).              |
 | Tampering of CRs      | CEL `XValidation: "self == oldSelf"` on every meaningful field; webhook as defence in depth. |
 | Privilege of pod      | Runs only on labelled nodes via the operator's `StatefulSet` node selector.  |
 
-The agent never trusts a peer's `status.url` blindly: chunks fetched from that URL are validated both per-chunk (`Content-Digest`) and end-to-end (`ValidateArchive`).
+The agent never trusts a peer's `status.url` blindly. The peer server certificate must be issued by the internal CA and match the host of that URL (an IP SAN for `DOWNLOAD_HOST`). Chunks fetched from that URL are then validated both per-chunk (`Content-Digest`) and end-to-end (`ValidateArchive`).
+
+When a CA file is not valid (unreadable, a broken certificate block, or no certificate), the agent keeps the previous CA pool and sets `registry_nsoa_ca_reload_failed` to 1. It logs an error only when the failure starts or changes, and an info message when the file is valid again.
 
 ## 12. Observability
 
@@ -468,6 +471,7 @@ The agent never trusts a peer's `status.url` blindly: chunks fetched from that U
   | `registry_nsoa_state`                    | Gauge   | `name`, `version`, `state=initialized\|available\|served` |
   | `registry_nsoa_integrity_failures_total` | Counter | `name`, `version`, `stage=chunk_digest\|archive_checksum` |
   | `registry_nsoa_upload_requests_total`    | Counter | `name`, `version`, `code` |
+  | `registry_nsoa_ca_reload_failed`         | Gauge   | `ca=external_client_ca\|internal_client_ca\|internal_server_ca` |
 
   The node is implicit: each agent pod is a distinct scrape target of the `ServiceMonitor` (labelled `scality.metalk8s/monitor: "true"`). The per-archive series (`name` / `version`) are dropped when the NSA finalizer runs. Upload requests targeting an archive with no local NSA are counted under `name` / `version` = `unknown`, which keeps the cardinality bounded.
 - **Resource status**: `kubectl get nsoa` shows `Initialized`, `Available`, `Served` columns so operators can spot any node lagging behind without reading logs.

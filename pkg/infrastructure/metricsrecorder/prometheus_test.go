@@ -98,6 +98,21 @@ func TestIncUploadRequestUnknownArchive(t *testing.T) {
 	}
 }
 
+func TestSetCAReloadFailed(t *testing.T) {
+	p := NewPrometheus(prometheus.NewRegistry())
+
+	p.SetCAReloadFailed("internal_server_ca", true)
+	p.SetCAReloadFailed("external_client_ca", true)
+	p.SetCAReloadFailed("external_client_ca", false)
+
+	if got := testutil.ToFloat64(p.caReloadFailed.WithLabelValues("internal_server_ca")); got != 1 {
+		t.Errorf("internal_server_ca: got %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(p.caReloadFailed.WithLabelValues("external_client_ca")); got != 0 {
+		t.Errorf("external_client_ca: got %v, want 0", got)
+	}
+}
+
 func TestNewPrometheusReusesRegisteredCollectors(t *testing.T) {
 	registry := prometheus.NewRegistry()
 	first := NewPrometheus(registry)

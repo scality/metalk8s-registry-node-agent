@@ -71,6 +71,8 @@ The agent can be configured using environment variables:
 
 The `setup` init container gives these directories to the non-root user (UID/GID 65532). If you change them, set the same values on the `setup` and `manager` containers and change the volume `mountPath` values.
 
+Certificate, key and CA files are reloaded without a restart (CA files are read every 10 s). The internal server certificate must include the `DOWNLOAD_HOST` IP in its SANs, because peer nodes check it.
+
 ### Kubernetes Configuration
 
 The agent includes comprehensive Kubernetes manifests:
