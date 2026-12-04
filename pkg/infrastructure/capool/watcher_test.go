@@ -3,18 +3,12 @@ package capool
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/pem"
 	"io"
 	"log"
 	"log/slog"
-	"math/big"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -26,6 +20,7 @@ import (
 	"github.com/scality/go-errors"
 
 	"github.com/scality/metalk8s-registry-node-agent/pkg/domain"
+	"github.com/scality/metalk8s-registry-node-agent/pkg/infrastructure/capool/capooltest"
 	"github.com/scality/metalk8s-registry-node-agent/pkg/service"
 )
 
@@ -33,87 +28,6 @@ const (
 	testInterval = 20 * time.Millisecond
 	testTimeout  = 5 * time.Second
 )
-
-type testCA struct {
-	cert *x509.Certificate
-	key  *ecdsa.PrivateKey
-	pem  []byte
-}
-
-var serialNumber atomic.Int64
-
-func newKey(t *testing.T) *ecdsa.PrivateKey {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-	return key
-}
-
-func newCA(t *testing.T, name string) *testCA {
-	t.Helper()
-	key := newKey(t)
-	template := &x509.Certificate{
-		SerialNumber:          big.NewInt(serialNumber.Add(1)),
-		Subject:               pkix.Name{CommonName: name},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	if err != nil {
-		t.Fatalf("create CA: %v", err)
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatalf("parse CA: %v", err)
-	}
-	return &testCA{
-		cert: cert,
-		key:  key,
-		pem:  pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
-	}
-}
-
-// leaf returns a key pair signed by ca, for a client or a server on 127.0.0.1.
-func (ca *testCA) leaf(t *testing.T, usage x509.ExtKeyUsage) tls.Certificate {
-	t.Helper()
-	return ca.leafFor(t, usage, "127.0.0.1")
-}
-
-// leafFor returns a key pair signed by ca, for a client or a server on ip.
-func (ca *testCA) leafFor(t *testing.T, usage x509.ExtKeyUsage, ip string) tls.Certificate {
-	t.Helper()
-	key := newKey(t)
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(serialNumber.Add(1)),
-		Subject:      pkix.Name{CommonName: "leaf"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{usage},
-		IPAddresses:  []net.IP{net.ParseIP(ip)},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, ca.cert, &key.PublicKey, ca.key)
-	if err != nil {
-		t.Fatalf("create leaf: %v", err)
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatalf("parse leaf: %v", err)
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: cert}
-}
-
-func writeFile(t *testing.T, path string, content []byte) {
-	t.Helper()
-	if err := os.WriteFile(path, content, 0o600); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
-}
 
 func newWatcher(t *testing.T, path string) *Watcher {
 	t.Helper()
@@ -162,7 +76,7 @@ func TestNewErrors(t *testing.T) {
 	}
 
 	invalid := filepath.Join(dir, "invalid.crt")
-	writeFile(t, invalid, []byte("not a certificate"))
+	capooltest.WriteFile(t, invalid, []byte("not a certificate"))
 	if _, err := New(invalid, slog.New(slog.DiscardHandler)); !errors.Is(err, domain.ErrCAPoolLoad) {
 		t.Errorf("invalid file: got %v, want ErrCAPoolLoad", err)
 	}
@@ -182,8 +96,8 @@ const opensslText = `Certificate:
 `
 
 func TestParseBundle(t *testing.T) {
-	caV1, caV2 := newCA(t, "v1"), newCA(t, "v2")
-	keyDER, err := x509.MarshalECPrivateKey(newKey(t))
+	caV1, caV2 := capooltest.NewCA(t, "v1"), capooltest.NewCA(t, "v2")
+	keyDER, err := x509.MarshalECPrivateKey(capooltest.NewKey(t))
 	if err != nil {
 		t.Fatalf("marshal key: %v", err)
 	}
@@ -192,8 +106,8 @@ func TestParseBundle(t *testing.T) {
 	join := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
 
 	accepted := map[string][]byte{
-		"text before the certificate": join([]byte(opensslText), caV1.pem),
-		"private key block":           join(caV1.pem, keyPEM),
+		"text before the certificate": join([]byte(opensslText), caV1.PEM),
+		"private key block":           join(caV1.PEM, keyPEM),
 	}
 	for name, content := range accepted {
 		pool, err := parseBundle(content)
@@ -201,16 +115,16 @@ func TestParseBundle(t *testing.T) {
 			t.Errorf("%s: got %v, want no error", name, err)
 			continue
 		}
-		if _, err := caV1.cert.Verify(x509.VerifyOptions{Roots: pool}); err != nil {
+		if _, err := caV1.Cert.Verify(x509.VerifyOptions{Roots: pool}); err != nil {
 			t.Errorf("%s: CA not in the pool: %v", name, err)
 		}
 	}
 
 	rejected := map[string][]byte{
-		"broken base64 in the middle": join(caV1.pem,
-			[]byte("-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n"), caV2.pem),
-		"truncated block":        join(caV1.pem, caV2.pem[:len(caV2.pem)/2]),
-		"invalid certificate":    join(caV1.pem, notCertPEM),
+		"broken base64 in the middle": join(caV1.PEM,
+			[]byte("-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n"), caV2.PEM),
+		"truncated block":        join(caV1.PEM, caV2.PEM[:len(caV2.PEM)/2]),
+		"invalid certificate":    join(caV1.PEM, notCertPEM),
 		"only a private key":     keyPEM,
 		"text without any block": []byte(opensslText),
 	}
@@ -222,28 +136,28 @@ func TestParseBundle(t *testing.T) {
 }
 
 func TestBundleTrustsEveryCA(t *testing.T) {
-	caV1, caV2 := newCA(t, "v1"), newCA(t, "v2")
+	caV1, caV2 := capooltest.NewCA(t, "v1"), capooltest.NewCA(t, "v2")
 	path := filepath.Join(t.TempDir(), "ca.crt")
-	writeFile(t, path, append(append([]byte{}, caV1.pem...), caV2.pem...))
+	capooltest.WriteFile(t, path, append(append([]byte{}, caV1.PEM...), caV2.PEM...))
 
 	w := newWatcher(t, path)
-	for name, ca := range map[string]*testCA{"v1": caV1, "v2": caV2} {
-		if err := w.VerifyClientConnection(clientState(ca.leaf(t, x509.ExtKeyUsageClientAuth))); err != nil {
+	for name, ca := range map[string]*capooltest.CA{"v1": caV1, "v2": caV2} {
+		if err := w.VerifyClientConnection(clientState(ca.Leaf(t, x509.ExtKeyUsageClientAuth))); err != nil {
 			t.Errorf("client signed by %s rejected: %v", name, err)
 		}
 	}
 }
 
 func TestVerifyClientConnectionRejects(t *testing.T) {
-	ca, other := newCA(t, "ca"), newCA(t, "other")
+	ca, other := capooltest.NewCA(t, "ca"), capooltest.NewCA(t, "other")
 	path := filepath.Join(t.TempDir(), "ca.crt")
-	writeFile(t, path, ca.pem)
+	capooltest.WriteFile(t, path, ca.PEM)
 	w := newWatcher(t, path)
 
 	cases := map[string]tls.ConnectionState{
 		"no certificate":    {},
-		"unknown CA":        clientState(other.leaf(t, x509.ExtKeyUsageClientAuth)),
-		"server-only usage": clientState(ca.leaf(t, x509.ExtKeyUsageServerAuth)),
+		"unknown CA":        clientState(other.Leaf(t, x509.ExtKeyUsageClientAuth)),
+		"server-only usage": clientState(ca.Leaf(t, x509.ExtKeyUsageServerAuth)),
 	}
 	for name, state := range cases {
 		if err := w.VerifyClientConnection(state); !errors.Is(err, domain.ErrCAPoolVerify) {
@@ -282,9 +196,9 @@ func getStatus(client *http.Client, url string) error {
 }
 
 func TestDialTLSContextChecksHostName(t *testing.T) {
-	ca, other := newCA(t, "ca"), newCA(t, "other")
+	ca, other := capooltest.NewCA(t, "ca"), capooltest.NewCA(t, "other")
 	path := filepath.Join(t.TempDir(), "ca.crt")
-	writeFile(t, path, ca.pem)
+	capooltest.WriteFile(t, path, ca.PEM)
 	w := newWatcher(t, path)
 
 	client := &http.Client{Transport: &http.Transport{
@@ -292,14 +206,14 @@ func TestDialTLSContextChecksHostName(t *testing.T) {
 		DisableKeepAlives: true,
 	}}
 
-	if err := getStatus(client, serveTLS(t, ca.leaf(t, x509.ExtKeyUsageServerAuth))); err != nil {
+	if err := getStatus(client, serveTLS(t, ca.Leaf(t, x509.ExtKeyUsageServerAuth))); err != nil {
 		t.Errorf("valid server rejected: %v", err)
 	}
 
 	cases := map[string]tls.Certificate{
-		"wrong IP":    ca.leafFor(t, x509.ExtKeyUsageServerAuth, "10.0.0.1"),
-		"unknown CA":  other.leaf(t, x509.ExtKeyUsageServerAuth),
-		"client-only": ca.leaf(t, x509.ExtKeyUsageClientAuth),
+		"wrong IP":    ca.LeafFor(t, x509.ExtKeyUsageServerAuth, "10.0.0.1"),
+		"unknown CA":  other.Leaf(t, x509.ExtKeyUsageServerAuth),
+		"client-only": ca.Leaf(t, x509.ExtKeyUsageClientAuth),
 	}
 	for name, cert := range cases {
 		if err := getStatus(client, serveTLS(t, cert)); !errors.Is(err, domain.ErrCAPoolVerify) {
@@ -311,12 +225,12 @@ func TestDialTLSContextChecksHostName(t *testing.T) {
 // TestDialTLSContextIgnoresBaseServerName checks that SNI and the host name
 // check both use the dialed host, even when base sets another ServerName.
 func TestDialTLSContextIgnoresBaseServerName(t *testing.T) {
-	ca := newCA(t, "ca")
+	ca := capooltest.NewCA(t, "ca")
 	path := filepath.Join(t.TempDir(), "ca.crt")
-	writeFile(t, path, ca.pem)
+	capooltest.WriteFile(t, path, ca.PEM)
 	w := newWatcher(t, path)
 
-	serverCert := ca.leaf(t, x509.ExtKeyUsageServerAuth)
+	serverCert := ca.Leaf(t, x509.ExtKeyUsageServerAuth)
 	sni := make(chan string, 1)
 	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
 		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
@@ -355,7 +269,7 @@ func TestDialTLSContextIgnoresBaseServerName(t *testing.T) {
 
 func TestDialTLSContextRejectsBadAddress(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "ca.crt")
-	writeFile(t, path, newCA(t, "ca").pem)
+	capooltest.WriteFile(t, path, capooltest.NewCA(t, "ca").PEM)
 	dial := newWatcher(t, path).DialTLSContext(&tls.Config{MinVersion: tls.VersionTLS12})
 
 	if _, err := dial(context.Background(), "tcp", "no-port"); !errors.Is(err, domain.ErrCAPoolVerify) {
@@ -364,20 +278,20 @@ func TestDialTLSContextRejectsBadAddress(t *testing.T) {
 }
 
 func TestStartReloadsRenewedCA(t *testing.T) {
-	caV1, caV2 := newCA(t, "v1"), newCA(t, "v2")
+	caV1, caV2 := capooltest.NewCA(t, "v1"), capooltest.NewCA(t, "v2")
 	path := filepath.Join(t.TempDir(), "ca.crt")
-	writeFile(t, path, caV1.pem)
+	capooltest.WriteFile(t, path, caV1.PEM)
 
 	w := newWatcher(t, path)
 	startWatcher(t, w)
 
-	clientV1 := clientState(caV1.leaf(t, x509.ExtKeyUsageClientAuth))
-	clientV2 := clientState(caV2.leaf(t, x509.ExtKeyUsageClientAuth))
+	clientV1 := clientState(caV1.Leaf(t, x509.ExtKeyUsageClientAuth))
+	clientV2 := clientState(caV2.Leaf(t, x509.ExtKeyUsageClientAuth))
 	if err := w.VerifyClientConnection(clientV2); err == nil {
 		t.Fatal("client v2 accepted before the renewal")
 	}
 
-	writeFile(t, path, caV2.pem)
+	capooltest.WriteFile(t, path, caV2.PEM)
 	eventually(t, func() bool { return w.VerifyClientConnection(clientV2) == nil },
 		"client v2 still rejected after the renewal")
 	if err := w.VerifyClientConnection(clientV1); err == nil {
@@ -386,22 +300,22 @@ func TestStartReloadsRenewedCA(t *testing.T) {
 }
 
 func TestStartKeepsPoolOnInvalidContent(t *testing.T) {
-	ca := newCA(t, "ca")
+	ca := capooltest.NewCA(t, "ca")
 	path := filepath.Join(t.TempDir(), "ca.crt")
-	writeFile(t, path, ca.pem)
+	capooltest.WriteFile(t, path, ca.PEM)
 
 	w := newWatcher(t, path)
 	startWatcher(t, w)
 
 	for _, content := range [][]byte{
 		[]byte("broken"),
-		append(append([]byte{}, ca.pem...), newCA(t, "v2").pem[:100]...),
+		append(append([]byte{}, ca.PEM...), capooltest.NewCA(t, "v2").PEM[:100]...),
 	} {
-		writeFile(t, path, content)
+		capooltest.WriteFile(t, path, content)
 		time.Sleep(5 * testInterval)
 	}
 
-	if err := w.VerifyClientConnection(clientState(ca.leaf(t, x509.ExtKeyUsageClientAuth))); err != nil {
+	if err := w.VerifyClientConnection(clientState(ca.Leaf(t, x509.ExtKeyUsageClientAuth))); err != nil {
 		t.Errorf("previous pool lost after an invalid update: %v", err)
 	}
 }
@@ -421,9 +335,9 @@ func (r *failureRecorder) SetCAReloadFailed(ca string, failed bool) {
 }
 
 func TestStartReportsReloadFailure(t *testing.T) {
-	ca := newCA(t, "ca")
+	ca := capooltest.NewCA(t, "ca")
 	path := filepath.Join(t.TempDir(), "ca.crt")
-	writeFile(t, path, ca.pem)
+	capooltest.WriteFile(t, path, ca.PEM)
 
 	recorder := &failureRecorder{}
 	recorder.failed.Store(true)
@@ -436,22 +350,22 @@ func TestStartReportsReloadFailure(t *testing.T) {
 	}
 	startWatcher(t, w)
 
-	writeFile(t, path, []byte("broken"))
+	capooltest.WriteFile(t, path, []byte("broken"))
 	eventually(t, recorder.failed.Load, "reload failure not reported")
 
-	writeFile(t, path, ca.pem)
+	capooltest.WriteFile(t, path, ca.PEM)
 	eventually(t, func() bool { return !recorder.failed.Load() }, "failure still reported with a valid file")
 }
 
 func TestWithFailureRecorderAcceptsNil(t *testing.T) {
-	ca := newCA(t, "ca")
+	ca := capooltest.NewCA(t, "ca")
 	path := filepath.Join(t.TempDir(), "ca.crt")
-	writeFile(t, path, ca.pem)
+	capooltest.WriteFile(t, path, ca.PEM)
 
 	w := newWatcher(t, path).WithFailureRecorder(nil, "internal_server_ca")
 	startWatcher(t, w)
 
-	writeFile(t, path, []byte("broken"))
+	capooltest.WriteFile(t, path, []byte("broken"))
 	time.Sleep(5 * testInterval)
 	if w.Pool() == nil {
 		t.Fatal("pool lost after a failed reload")
@@ -495,9 +409,9 @@ func (h *recordHandler) count(level slog.Level, message string) int {
 }
 
 func TestStartLogsFailureChangesOnly(t *testing.T) {
-	ca := newCA(t, "ca")
+	ca := capooltest.NewCA(t, "ca")
 	path := filepath.Join(t.TempDir(), "ca.crt")
-	writeFile(t, path, ca.pem)
+	capooltest.WriteFile(t, path, ca.PEM)
 
 	handler := &recordHandler{}
 	w, err := New(path, slog.New(handler))
@@ -509,18 +423,18 @@ func TestStartLogsFailureChangesOnly(t *testing.T) {
 	const failed, recovered = "failed to reload CA pool, keeping the previous one", "CA pool reloaded after a failure"
 	errorLogs := func() int { return handler.count(slog.LevelError, failed) }
 
-	writeFile(t, path, []byte("broken"))
+	capooltest.WriteFile(t, path, []byte("broken"))
 	eventually(t, func() bool { return errorLogs() == 1 }, "first failure not logged")
 	time.Sleep(5 * testInterval)
 	if got := errorLogs(); got != 1 {
 		t.Errorf("same failure: got %d error logs, want 1", got)
 	}
 
-	writeFile(t, path, append(append([]byte{}, ca.pem...), ca.pem[:100]...))
+	capooltest.WriteFile(t, path, append(append([]byte{}, ca.PEM...), ca.PEM[:100]...))
 	eventually(t, func() bool { return errorLogs() == 2 }, "new failure not logged")
 
 	// The previous valid content comes back: the pool is not updated, but the recovery is logged.
-	writeFile(t, path, ca.pem)
+	capooltest.WriteFile(t, path, ca.PEM)
 	eventually(t, func() bool { return handler.count(slog.LevelInfo, recovered) == 1 }, "recovery not logged")
 	if got := handler.count(slog.LevelInfo, "CA pool updated"); got != 0 {
 		t.Errorf("same content: got %d update logs, want 0", got)
@@ -530,13 +444,13 @@ func TestStartLogsFailureChangesOnly(t *testing.T) {
 // TestStartFollowsKubeletSymlinkSwap mimics a Secret volume update: ca.crt is a
 // link to ..data/ca.crt, and ..data is a link that the kubelet swaps at once.
 func TestStartFollowsKubeletSymlinkSwap(t *testing.T) {
-	caV1, caV2 := newCA(t, "v1"), newCA(t, "v2")
+	caV1, caV2 := capooltest.NewCA(t, "v1"), capooltest.NewCA(t, "v2")
 	dir := t.TempDir()
-	for name, ca := range map[string]*testCA{"v1": caV1, "v2": caV2} {
+	for name, ca := range map[string]*capooltest.CA{"v1": caV1, "v2": caV2} {
 		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		writeFile(t, filepath.Join(dir, name, "ca.crt"), ca.pem)
+		capooltest.WriteFile(t, filepath.Join(dir, name, "ca.crt"), ca.PEM)
 	}
 	if err := os.Symlink("v1", filepath.Join(dir, "..data")); err != nil {
 		t.Fatal(err)
@@ -556,7 +470,7 @@ func TestStartFollowsKubeletSymlinkSwap(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	clientV2 := clientState(caV2.leaf(t, x509.ExtKeyUsageClientAuth))
+	clientV2 := clientState(caV2.Leaf(t, x509.ExtKeyUsageClientAuth))
 	eventually(t, func() bool { return w.VerifyClientConnection(clientV2) == nil },
 		"CA v2 not loaded after the symlink swap")
 }
@@ -568,9 +482,9 @@ func TestMutualTLSAfterRenewal(t *testing.T) {
 	clientCAPath := filepath.Join(dir, "client-ca.crt")
 	serverCAPath := filepath.Join(dir, "server-ca.crt")
 
-	caV1, caV2 := newCA(t, "v1"), newCA(t, "v2")
-	writeFile(t, clientCAPath, caV1.pem)
-	writeFile(t, serverCAPath, caV1.pem)
+	caV1, caV2 := capooltest.NewCA(t, "v1"), capooltest.NewCA(t, "v2")
+	capooltest.WriteFile(t, clientCAPath, caV1.PEM)
+	capooltest.WriteFile(t, serverCAPath, caV1.PEM)
 
 	clientCAWatcher := newWatcher(t, clientCAPath)
 	serverCAWatcher := newWatcher(t, serverCAPath)
@@ -578,9 +492,9 @@ func TestMutualTLSAfterRenewal(t *testing.T) {
 	startWatcher(t, serverCAWatcher)
 
 	var serverCert, clientCert atomic.Pointer[tls.Certificate]
-	storeLeaves := func(ca *testCA) {
-		server := ca.leaf(t, x509.ExtKeyUsageServerAuth)
-		client := ca.leaf(t, x509.ExtKeyUsageClientAuth)
+	storeLeaves := func(ca *capooltest.CA) {
+		server := ca.Leaf(t, x509.ExtKeyUsageServerAuth)
+		client := ca.Leaf(t, x509.ExtKeyUsageClientAuth)
 		serverCert.Store(&server)
 		clientCert.Store(&client)
 	}
@@ -630,13 +544,13 @@ func TestMutualTLSAfterRenewal(t *testing.T) {
 	}
 
 	// Renewal: new CA files and new leaves, without a restart of the server or client.
-	writeFile(t, clientCAPath, caV2.pem)
-	writeFile(t, serverCAPath, caV2.pem)
+	capooltest.WriteFile(t, clientCAPath, caV2.PEM)
+	capooltest.WriteFile(t, serverCAPath, caV2.PEM)
 	storeLeaves(caV2)
 
 	eventually(t, func() bool { return get(client) == nil }, "handshake still fails after the renewal")
 
-	stale := caV1.leaf(t, x509.ExtKeyUsageClientAuth)
+	stale := caV1.Leaf(t, x509.ExtKeyUsageClientAuth)
 	clientCert.Store(&stale)
 	if err := get(client); err == nil {
 		t.Error("client signed by the old CA accepted after the renewal")
