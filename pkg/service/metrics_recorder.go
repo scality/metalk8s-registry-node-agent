@@ -15,4 +15,6 @@ type MetricsRecorder interface {
 	// answered with the given HTTP status code. Archives never reported through
 	// SetArchiveState, or forgotten since, are counted without being identified.
 	IncUploadRequest(solutionArchive *domain.SolutionArchive, statusCode int)
+	// SetCAReloadFailed reports whether the last reload of the CA bundle file named by ca failed.
+	SetCAReloadFailed(ca string, failed bool)
 }

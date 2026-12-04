@@ -459,7 +459,7 @@ The agent assumes **strict per-archive serialisation**:
 
 The agent never trusts a peer's `status.url` blindly. The peer server certificate must be issued by the internal CA and match the host of that URL (an IP SAN for `DOWNLOAD_HOST`). Chunks fetched from that URL are then validated both per-chunk (`Content-Digest`) and end-to-end (`ValidateArchive`).
 
-When a CA file is not valid (unreadable, or no certificate), the agent logs an error and keeps the previous CA pool.
+When a CA file is not valid (unreadable, a broken certificate block, or no certificate), the agent keeps the previous CA pool and sets `registry_nsoa_ca_reload_failed` to 1. It logs an error only when the failure starts or changes, and an info message when the file is valid again.
 
 ## 12. Observability
 
@@ -471,6 +471,7 @@ When a CA file is not valid (unreadable, or no certificate), the agent logs an e
   | `registry_nsoa_state`                    | Gauge   | `name`, `version`, `state=initialized\|available\|served` |
   | `registry_nsoa_integrity_failures_total` | Counter | `name`, `version`, `stage=chunk_digest\|archive_checksum` |
   | `registry_nsoa_upload_requests_total`    | Counter | `name`, `version`, `code` |
+  | `registry_nsoa_ca_reload_failed`         | Gauge   | `ca=external_client_ca\|internal_client_ca\|internal_server_ca` |
 
   The node is implicit: each agent pod is a distinct scrape target of the `ServiceMonitor` (labelled `scality.metalk8s/monitor: "true"`). The per-archive series (`name` / `version`) are dropped when the NSA finalizer runs. Upload requests targeting an archive with no local NSA are counted under `name` / `version` = `unknown`, which keeps the cardinality bounded.
 - **Resource status**: `kubectl get nsoa` shows `Initialized`, `Available`, `Served` columns so operators can spot any node lagging behind without reading logs.

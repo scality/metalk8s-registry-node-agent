@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/scality/go-errors"
 
 	"github.com/scality/metalk8s-registry-node-agent/pkg/domain"
+	"github.com/scality/metalk8s-registry-node-agent/pkg/service"
 )
 
 const (
@@ -401,6 +403,127 @@ func TestStartKeepsPoolOnInvalidContent(t *testing.T) {
 
 	if err := w.VerifyClientConnection(clientState(ca.leaf(t, x509.ExtKeyUsageClientAuth))); err != nil {
 		t.Errorf("previous pool lost after an invalid update: %v", err)
+	}
+}
+
+// failureRecorder keeps the last CA reload state it receives.
+type failureRecorder struct {
+	service.MetricsRecorder
+
+	ca     atomic.Value
+	failed atomic.Bool
+}
+
+// SetCAReloadFailed records the label and the last state.
+func (r *failureRecorder) SetCAReloadFailed(ca string, failed bool) {
+	r.ca.Store(ca)
+	r.failed.Store(failed)
+}
+
+func TestStartReportsReloadFailure(t *testing.T) {
+	ca := newCA(t, "ca")
+	path := filepath.Join(t.TempDir(), "ca.crt")
+	writeFile(t, path, ca.pem)
+
+	recorder := &failureRecorder{}
+	recorder.failed.Store(true)
+	w := newWatcher(t, path).WithFailureRecorder(recorder, "internal_server_ca")
+	if recorder.failed.Load() {
+		t.Fatal("failure reported before the first reload")
+	}
+	if got := recorder.ca.Load(); got != "internal_server_ca" {
+		t.Errorf("ca label: got %v, want internal_server_ca", got)
+	}
+	startWatcher(t, w)
+
+	writeFile(t, path, []byte("broken"))
+	eventually(t, recorder.failed.Load, "reload failure not reported")
+
+	writeFile(t, path, ca.pem)
+	eventually(t, func() bool { return !recorder.failed.Load() }, "failure still reported with a valid file")
+}
+
+func TestWithFailureRecorderAcceptsNil(t *testing.T) {
+	ca := newCA(t, "ca")
+	path := filepath.Join(t.TempDir(), "ca.crt")
+	writeFile(t, path, ca.pem)
+
+	w := newWatcher(t, path).WithFailureRecorder(nil, "internal_server_ca")
+	startWatcher(t, w)
+
+	writeFile(t, path, []byte("broken"))
+	time.Sleep(5 * testInterval)
+	if w.Pool() == nil {
+		t.Fatal("pool lost after a failed reload")
+	}
+}
+
+// recordHandler keeps the log records it receives.
+type recordHandler struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+// Enabled accepts every level.
+func (h *recordHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+// Handle keeps a copy of r.
+func (h *recordHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.records = append(h.records, r.Clone())
+	return nil
+}
+
+// WithAttrs returns h: the tests do not check attributes.
+func (h *recordHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+// WithGroup returns h: the tests do not check groups.
+func (h *recordHandler) WithGroup(string) slog.Handler { return h }
+
+// count returns the number of records with level and message.
+func (h *recordHandler) count(level slog.Level, message string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	count := 0
+	for _, r := range h.records {
+		if r.Level == level && r.Message == message {
+			count++
+		}
+	}
+	return count
+}
+
+func TestStartLogsFailureChangesOnly(t *testing.T) {
+	ca := newCA(t, "ca")
+	path := filepath.Join(t.TempDir(), "ca.crt")
+	writeFile(t, path, ca.pem)
+
+	handler := &recordHandler{}
+	w, err := New(path, slog.New(handler))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	startWatcher(t, w.WithInterval(testInterval))
+
+	const failed, recovered = "failed to reload CA pool, keeping the previous one", "CA pool reloaded after a failure"
+	errorLogs := func() int { return handler.count(slog.LevelError, failed) }
+
+	writeFile(t, path, []byte("broken"))
+	eventually(t, func() bool { return errorLogs() == 1 }, "first failure not logged")
+	time.Sleep(5 * testInterval)
+	if got := errorLogs(); got != 1 {
+		t.Errorf("same failure: got %d error logs, want 1", got)
+	}
+
+	writeFile(t, path, append(append([]byte{}, ca.pem...), ca.pem[:100]...))
+	eventually(t, func() bool { return errorLogs() == 2 }, "new failure not logged")
+
+	// The previous valid content comes back: the pool is not updated, but the recovery is logged.
+	writeFile(t, path, ca.pem)
+	eventually(t, func() bool { return handler.count(slog.LevelInfo, recovered) == 1 }, "recovery not logged")
+	if got := handler.count(slog.LevelInfo, "CA pool updated"); got != 0 {
+		t.Errorf("same content: got %d update logs, want 0", got)
 	}
 }
 

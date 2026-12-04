@@ -16,6 +16,7 @@ import (
 	"github.com/scality/go-errors"
 
 	"github.com/scality/metalk8s-registry-node-agent/pkg/domain"
+	"github.com/scality/metalk8s-registry-node-agent/pkg/service"
 )
 
 // defaultWatchInterval is the delay between two reads of the CA bundle file.
@@ -27,6 +28,9 @@ type Watcher struct {
 	path     string
 	interval time.Duration
 	logger   *slog.Logger
+
+	recorder service.MetricsRecorder
+	ca       string
 
 	pool    atomic.Pointer[x509.CertPool]
 	lastPEM []byte
@@ -54,14 +58,25 @@ func (w *Watcher) WithInterval(interval time.Duration) *Watcher {
 	return w
 }
 
+// WithFailureRecorder reports in recorder, under the name ca, whether the last
+// reload failed. The file is valid at this point, so it starts with no failure.
+func (w *Watcher) WithFailureRecorder(recorder service.MetricsRecorder, ca string) *Watcher {
+	w.recorder = recorder
+	w.ca = ca
+	if recorder != nil {
+		recorder.SetCAReloadFailed(ca, false)
+	}
+	return w
+}
+
 // Pool returns the CA pool built from the last valid content of the file.
 func (w *Watcher) Pool() *x509.CertPool {
 	return w.pool.Load()
 }
 
 // Start reads the CA bundle file at each interval until ctx is done.
-// An invalid content is logged and the previous pool is kept.
-// It must be called only once.
+// An invalid content keeps the previous pool. It is logged when the error
+// starts or changes, and the recorder keeps the state. Call it only once.
 func (w *Watcher) Start(ctx context.Context) error {
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
@@ -71,24 +86,42 @@ func (w *Watcher) Start(ctx context.Context) error {
 		slog.Duration("interval", w.interval),
 	)
 
+	failure := ""
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			updated, err := w.reload()
-			if err != nil {
-				w.logger.ErrorContext(ctx, "failed to reload CA pool, keeping the previous one",
-					slog.String("path", w.path),
-					slog.Any("error", err),
-				)
-				continue
-			}
-			if updated {
-				w.logger.InfoContext(ctx, "CA pool updated", slog.String("path", w.path))
-			}
+			failure = w.tick(ctx, failure)
 		}
 	}
+}
+
+// tick reloads the file once. failure is the text of the current reload error,
+// or empty. It returns the new one, and logs only when it changes.
+func (w *Watcher) tick(ctx context.Context, failure string) string {
+	updated, err := w.reload()
+	if w.recorder != nil {
+		w.recorder.SetCAReloadFailed(w.ca, err != nil)
+	}
+
+	if err != nil {
+		if err.Error() != failure {
+			w.logger.ErrorContext(ctx, "failed to reload CA pool, keeping the previous one",
+				slog.String("path", w.path),
+				slog.Any("error", err),
+			)
+		}
+		return err.Error()
+	}
+
+	if failure != "" {
+		w.logger.InfoContext(ctx, "CA pool reloaded after a failure", slog.String("path", w.path))
+	}
+	if updated {
+		w.logger.InfoContext(ctx, "CA pool updated", slog.String("path", w.path))
+	}
+	return ""
 }
 
 // NeedLeaderElection returns false: every replica must watch its own files.

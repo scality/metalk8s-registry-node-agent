@@ -8,7 +8,8 @@ import (
 )
 
 // newCAWatcher returns a CA pool watcher for path, or exits when the file is not valid.
-func (c *Container) newCAWatcher(path string, name string) *capool.Watcher {
+// Failed reloads are counted under the metric label ca.
+func (c *Container) newCAWatcher(path, name, ca string) *capool.Watcher {
 	watcher, err := capool.New(path, c.GetLogger())
 	if err != nil {
 		c.GetLogger().ErrorContext(
@@ -20,7 +21,7 @@ func (c *Container) newCAWatcher(path string, name string) *capool.Watcher {
 		)
 		os.Exit(1) //nolint:revive // Fatal-equivalent for DI initialization failure.
 	}
-	return watcher
+	return watcher.WithFailureRecorder(c.GetMetricsRecorder(), ca)
 }
 
 // getExternClientCAWatcher returns the watcher of the CA that checks
@@ -30,6 +31,7 @@ func (c *Container) getExternClientCAWatcher() *capool.Watcher {
 		c.externClientCAWatcher = c.newCAWatcher(
 			c.config.Extern.ServerAuthN.CACertFilePath,
 			"external client CA",
+			"external_client_ca",
 		)
 	}
 	return c.externClientCAWatcher
@@ -42,6 +44,7 @@ func (c *Container) getInternClientCAWatcher() *capool.Watcher {
 		c.internClientCAWatcher = c.newCAWatcher(
 			c.config.Intern.ServerAuthN.CACertFilePath,
 			"internal client CA",
+			"internal_client_ca",
 		)
 	}
 	return c.internClientCAWatcher
@@ -54,6 +57,7 @@ func (c *Container) getInternServerCAWatcher() *capool.Watcher {
 		c.internServerCAWatcher = c.newCAWatcher(
 			c.config.Intern.ClientTLS.CACertFilePath,
 			"internal server CA",
+			"internal_server_ca",
 		)
 	}
 	return c.internServerCAWatcher
