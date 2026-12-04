@@ -35,14 +35,14 @@ func (c *Container) getInternTLSConfig() *tls.Config {
 // getInternTLSClientConfig returns the base TLS config used to download from
 // peer nodes. It gives the client certificate.
 func (c *Container) getInternTLSClientConfig() *tls.Config {
-	if c.InternTLSClientConfig == nil {
+	if c.internTLSClientConfig == nil {
 		internClientCertWatcher := c.getInternClientCertWatcher()
 
-		c.InternTLSClientConfig = &tls.Config{
+		c.internTLSClientConfig = &tls.Config{
 			GetClientCertificate: func(_ *tls.CertificateRequestInfo) (*tls.Certificate, error) {
 				return internClientCertWatcher.GetCertificate(nil)
 			},
 		}
 	}
-	return c.InternTLSClientConfig
+	return c.internTLSClientConfig
 }

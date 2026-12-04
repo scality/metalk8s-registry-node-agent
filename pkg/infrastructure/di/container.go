@@ -36,16 +36,19 @@ type Container struct {
 	generatedHTTPInternClient *intern.ClientWithResponses
 	ExternTLSConfig           *tls.Config
 	InternTLSConfig           *tls.Config
-	InternTLSClientConfig     *tls.Config
-	externServerCertWatcher   *certwatcher.CertWatcher
-	internServerCertWatcher   *certwatcher.CertWatcher
-	internClientCertWatcher   *certwatcher.CertWatcher
-	externClientCAWatcher     *capool.Watcher
-	internClientCAWatcher     *capool.Watcher
-	internServerCAWatcher     *capool.Watcher
-	rootExternAPIPath         string
-	rootInternAPIPath         string
-	chunkSize                 int64
+	// InternTLSClientConfig, when set, replaces the TLS config used to
+	// download from peer nodes, with its own server check.
+	InternTLSClientConfig   *tls.Config
+	internTLSClientConfig   *tls.Config
+	externServerCertWatcher *certwatcher.CertWatcher
+	internServerCertWatcher *certwatcher.CertWatcher
+	internClientCertWatcher *certwatcher.CertWatcher
+	externClientCAWatcher   *capool.Watcher
+	internClientCAWatcher   *capool.Watcher
+	internServerCAWatcher   *capool.Watcher
+	rootExternAPIPath       string
+	rootInternAPIPath       string
+	chunkSize               int64
 
 	solutionArchiveStorage service.StorageProvider
 	bucketManager          service.BucketManager
