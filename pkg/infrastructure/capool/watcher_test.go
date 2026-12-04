@@ -1,6 +1,7 @@
 package capool
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -162,6 +163,59 @@ func TestNewErrors(t *testing.T) {
 	writeFile(t, invalid, []byte("not a certificate"))
 	if _, err := New(invalid, slog.New(slog.DiscardHandler)); !errors.Is(err, domain.ErrCAPoolLoad) {
 		t.Errorf("invalid file: got %v, want ErrCAPoolLoad", err)
+	}
+}
+
+// opensslText mimics the output of "openssl x509 -text -noout" put before a certificate.
+const opensslText = `Certificate:
+    Data:
+        Version: 3 (0x2)
+        Issuer: CN = registry-ca
+        Validity
+            Not Before: Apr 19 00:00:00 1975 GMT
+            Not After : Apr 19 23:59:59 1975 GMT
+        X509v3 extensions:
+            X509v3 Basic Constraints: critical
+                CA:TRUE
+`
+
+func TestParseBundle(t *testing.T) {
+	caV1, caV2 := newCA(t, "v1"), newCA(t, "v2")
+	keyDER, err := x509.MarshalECPrivateKey(newKey(t))
+	if err != nil {
+		t.Fatalf("marshal key: %v", err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	notCertPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not DER")})
+	join := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
+
+	accepted := map[string][]byte{
+		"text before the certificate": join([]byte(opensslText), caV1.pem),
+		"private key block":           join(caV1.pem, keyPEM),
+	}
+	for name, content := range accepted {
+		pool, err := parseBundle(content)
+		if err != nil {
+			t.Errorf("%s: got %v, want no error", name, err)
+			continue
+		}
+		if _, err := caV1.cert.Verify(x509.VerifyOptions{Roots: pool}); err != nil {
+			t.Errorf("%s: CA not in the pool: %v", name, err)
+		}
+	}
+
+	rejected := map[string][]byte{
+		"broken base64 in the middle": join(caV1.pem,
+			[]byte("-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n"), caV2.pem),
+		"truncated block":        join(caV1.pem, caV2.pem[:len(caV2.pem)/2]),
+		"invalid certificate":    join(caV1.pem, notCertPEM),
+		"only a private key":     keyPEM,
+		"text without any block": []byte(opensslText),
+	}
+	for name, content := range rejected {
+		if _, err := parseBundle(content); !errors.Is(err, domain.ErrCAPoolLoad) {
+			t.Errorf("%s: got %v, want ErrCAPoolLoad", name, err)
+		}
 	}
 }
 
@@ -337,8 +391,13 @@ func TestStartKeepsPoolOnInvalidContent(t *testing.T) {
 	w := newWatcher(t, path)
 	startWatcher(t, w)
 
-	writeFile(t, path, []byte("broken"))
-	time.Sleep(5 * testInterval)
+	for _, content := range [][]byte{
+		[]byte("broken"),
+		append(append([]byte{}, ca.pem...), newCA(t, "v2").pem[:100]...),
+	} {
+		writeFile(t, path, content)
+		time.Sleep(5 * testInterval)
+	}
 
 	if err := w.VerifyClientConnection(clientState(ca.leaf(t, x509.ExtKeyUsageClientAuth))); err != nil {
 		t.Errorf("previous pool lost after an invalid update: %v", err)

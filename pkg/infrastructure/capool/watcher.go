@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"log/slog"
 	"net"
 	"os"
@@ -178,17 +179,75 @@ func (w *Watcher) reload() (bool, error) {
 		return false, nil
 	}
 
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(content) {
-		return false, errors.Wrap(domain.ErrCAPoolLoad,
-			errors.WithIdentifier(258),
-			errors.WithDetail("CA bundle file holds no valid certificate"),
-			errors.WithProperty("path", w.path),
-		)
+	pool, err := parseBundle(content)
+	if err != nil {
+		return false, errors.Wrap(err, errors.WithProperty("path", w.path))
 	}
 
 	w.pool.Store(pool)
 	w.lastPEM = content
 
 	return true, nil
+}
+
+// parseBundle builds a CA pool from PEM content. Text outside PEM blocks and
+// blocks that are not certificates are ignored. It fails on a broken block,
+// so that a bad CA is never dropped without an error.
+func parseBundle(content []byte) (*x509.CertPool, error) {
+	pool := x509.NewCertPool()
+	certificates, blocks := 0, 0
+
+	for rest := content; ; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		blocks++
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, errors.Wrap(domain.ErrCAPoolLoad,
+				errors.WithIdentifier(260),
+				errors.WithDetail("CA bundle file holds an invalid certificate"),
+				errors.WithProperty("block", blocks),
+				errors.CausedBy(err),
+			)
+		}
+		pool.AddCert(cert)
+		certificates++
+	}
+
+	// pem.Decode skips a malformed block without an error: count the BEGIN lines to see it.
+	if begins := countBeginLines(content); begins != blocks {
+		return nil, errors.Wrap(domain.ErrCAPoolLoad,
+			errors.WithIdentifier(261),
+			errors.WithDetail("CA bundle file holds a malformed PEM block"),
+			errors.WithProperty("begin_lines", begins),
+			errors.WithProperty("decoded_blocks", blocks),
+		)
+	}
+
+	if certificates == 0 {
+		return nil, errors.Wrap(domain.ErrCAPoolLoad,
+			errors.WithIdentifier(258),
+			errors.WithDetail("CA bundle file holds no valid certificate"),
+		)
+	}
+
+	return pool, nil
+}
+
+// countBeginLines returns the number of lines that start a PEM block.
+func countBeginLines(content []byte) int {
+	count := 0
+	for line := range bytes.Lines(content) {
+		if bytes.HasPrefix(line, []byte("-----BEGIN ")) {
+			count++
+		}
+	}
+	return count
 }
