@@ -252,6 +252,51 @@ func TestDialTLSContextChecksHostName(t *testing.T) {
 	}
 }
 
+// TestDialTLSContextIgnoresBaseServerName checks that SNI and the host name
+// check both use the dialed host, even when base sets another ServerName.
+func TestDialTLSContextIgnoresBaseServerName(t *testing.T) {
+	ca := newCA(t, "ca")
+	path := filepath.Join(t.TempDir(), "ca.crt")
+	writeFile(t, path, ca.pem)
+	w := newWatcher(t, path)
+
+	serverCert := ca.leaf(t, x509.ExtKeyUsageServerAuth)
+	sni := make(chan string, 1)
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			sni <- hello.ServerName
+			return &serverCert, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	server := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		}),
+		ErrorLog:          log.New(io.Discard, "", 0),
+		ReadHeaderTimeout: testTimeout,
+	}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	client := &http.Client{Transport: &http.Transport{
+		DialTLSContext: w.DialTLSContext(&tls.Config{
+			MinVersion: tls.VersionTLS12,
+			ServerName: "other.example",
+		}),
+		DisableKeepAlives: true,
+	}}
+	if err := getStatus(client, "https://"+listener.Addr().String()); err != nil {
+		t.Fatalf("valid server rejected: %v", err)
+	}
+	// Go sends no SNI for an IP address, so the base ServerName must not be sent.
+	if got := <-sni; got != "" {
+		t.Errorf("SNI: got %q, want none for an IP address", got)
+	}
+}
+
 func TestDialTLSContextRejectsBadAddress(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "ca.crt")
 	writeFile(t, path, newCA(t, "ca").pem)

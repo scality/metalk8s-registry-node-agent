@@ -119,9 +119,7 @@ func (w *Watcher) DialTLSContext(base *tls.Config) func(ctx context.Context, net
 		}
 
 		config := base.Clone()
-		if config.ServerName == "" {
-			config.ServerName = host
-		}
+		config.ServerName = host
 		// The default check would use a fixed RootCAs pool. VerifyConnection checks
 		// the chain and the dialed host with a pool that follows renewals.
 		config.InsecureSkipVerify = true //nolint:gosec // Replaced by VerifyConnection below.
