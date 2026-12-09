@@ -766,6 +766,53 @@ var _ = Describe("FileEvents", func() {
 					"Listen must retry the failing event via the async requeue; "+
 						"a stuck synchronous send would keep listCalls at 1")
 		})
+
+		// During shutdown the manager stops reading reconcileChan and the GC may
+		// stop reading deleteChan. Listen must then give up on the pending send
+		// once the application context is cancelled, instead of blocking forever.
+		DescribeTable("must stop blocking on an unread output channel once the context is cancelled",
+			func(eventDetails domain.FileEventDetails) {
+				go fileEventHandler.Listen()
+
+				// Nobody reads reconcileCh / deleteCh: Listen blocks on the send.
+				filenameCh <- eventDetails
+
+				// A second event can only be received once Listen is unblocked.
+				secondSent := make(chan struct{})
+				go func() {
+					// AfterEach closes filenameCh: swallow the panic if this
+					// send is still pending because the test failed.
+					defer func() { _ = recover() }()
+					select {
+					case filenameCh <- eventDetails:
+						close(secondSent)
+					case <-time.After(time.Second * 5):
+					}
+				}()
+
+				Consistently(secondSent, time.Millisecond*500).ShouldNot(BeClosed(),
+					"Listen must be blocked on the unread output channel before cancellation")
+
+				testCancel()
+
+				Eventually(secondSent, time.Second*2).Should(BeClosed(),
+					"Listen must give up the pending send once the context is cancelled")
+			},
+			Entry("reconcile send (CR exists)", domain.FileEventDetails{
+				FullPathName: "/archives/test-solution-1.0.0.iso",
+				ObjectName:   "test-solution-1.0.0",
+				IsDir:        false,
+				Origin:       domain.SolutionArchivesOrigin,
+				EventType:    fsnotify.Create.String(),
+			}),
+			Entry("deletion send (no CR)", domain.FileEventDetails{
+				FullPathName: "/archives/test-solution-non-existent-1.0.2.iso",
+				ObjectName:   "test-solution-non-existent-1.0.2",
+				IsDir:        false,
+				Origin:       domain.SolutionArchivesOrigin,
+				EventType:    fsnotify.Create.String(),
+			}),
+		)
 	})
 
 	Context("When processing SolutionsOrigin events", func() {
