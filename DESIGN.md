@@ -156,6 +156,8 @@ spec:
 
 Immutability is enforced by **CEL validation rules** declared on the CRD itself, plus a defensive admission webhook (`internal/webhook/v1alpha1/nodesolutionarchive_webhook.go`).
 
+One Service serves the webhook of all node agents, so the admission request is not always handled by the agent of the target node. For this reason, the webhook does not check the local host (see MK8S-582).
+
 ### 5.2 Status
 
 ```yaml
