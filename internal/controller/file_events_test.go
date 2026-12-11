@@ -778,13 +778,22 @@ var _ = Describe("FileEvents", func() {
 				filenameCh <- eventDetails
 
 				// A second event can only be received once Listen is unblocked.
+				// It targets a CR under deletion, so Listen sends nothing for it
+				// and is idle (not in a send) when AfterEach closes the channels.
+				neutralEvent := domain.FileEventDetails{
+					FullPathName: "/archives/test-solution-under-deletion-1.0.1.iso",
+					ObjectName:   "test-solution-under-deletion-1.0.1",
+					IsDir:        false,
+					Origin:       domain.SolutionArchivesOrigin,
+					EventType:    fsnotify.Create.String(),
+				}
 				secondSent := make(chan struct{})
 				go func() {
 					// AfterEach closes filenameCh: swallow the panic if this
 					// send is still pending because the test failed.
 					defer func() { _ = recover() }()
 					select {
-					case filenameCh <- eventDetails:
+					case filenameCh <- neutralEvent:
 						close(secondSent)
 					case <-time.After(time.Second * 5):
 					}
