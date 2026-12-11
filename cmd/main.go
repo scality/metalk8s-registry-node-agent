@@ -330,7 +330,11 @@ func main() {
 		reconcileChan,
 		deleteChan,
 	)
-	go fileEventsListener.Listen()
+	listenDone := make(chan struct{})
+	go func() {
+		defer close(listenDone)
+		fileEventsListener.Listen()
+	}()
 
 	// Start a garbage collector
 	// It will remove unused solutions archives
@@ -435,6 +439,9 @@ func main() {
 	setupLog.V(1).Info("closing channels")
 	close(filenameChan)
 	setupLog.V(1).Info("channel filename closed")
+	// Listen writes to the channels below: they must outlive it.
+	<-listenDone
+	setupLog.V(1).Info("file events listener stopped")
 	close(reconcileChan)
 	setupLog.V(1).Info("channel reconcile closed")
 	close(deleteChan)
