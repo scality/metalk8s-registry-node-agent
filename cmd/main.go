@@ -25,8 +25,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"go.uber.org/zap/zapcore"
@@ -126,11 +124,13 @@ func main() {
 	// Start API server
 	log.Printf("Starting %s:%s\n", config.ApplicationName, config.ApplicationVersion)
 
-	// Initialize the base context of the application. It is cancelled when
-	// the process receives SIGINT or SIGTERM, so downstream goroutines that
-	// select on ctx.Done() react to real shutdown rather than an arbitrary
-	// startup timeout.
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// Initialize the single root context of the application. It is cancelled
+	// when the process receives SIGINT or SIGTERM (a second signal forces an
+	// immediate exit), or when a component calls cancel() after a fatal
+	// failure. Every long-running component (manager, file events listener,
+	// garbage collector) derives from it, so they all observe shutdown
+	// through the same signal.
+	ctx, cancel := context.WithCancel(ctrl.SetupSignalHandler())
 	defer cancel()
 
 	// Load configuration from environment variables under a bounded timeout
@@ -269,7 +269,7 @@ func main() {
 		return []string{versionedNamed}
 	}
 	err = mgr.GetFieldIndexer().IndexField(
-		context.Background(),
+		ctx,
 		&metalk8sv1alpha1.NodeSolutionArchive{},
 		"SolutionArchiveNameVersion",
 		f,
@@ -291,7 +291,7 @@ func main() {
 		return []string{versionedNamed}
 	}
 	err = mgr.GetFieldIndexer().IndexField(
-		context.Background(),
+		ctx,
 		&metalk8sv1alpha1.NodeSolutionArchive{},
 		"LocalSolutionArchiveNameVersion",
 		fLocal,
@@ -310,7 +310,7 @@ func main() {
 		return []string{unversionedNamed}
 	}
 	err = mgr.GetFieldIndexer().IndexField(
-		context.Background(),
+		ctx,
 		&metalk8sv1alpha1.NodeSolutionArchive{},
 		"LocalSolutionArchiveName",
 		fUnversionedLocal,
@@ -330,7 +330,11 @@ func main() {
 		reconcileChan,
 		deleteChan,
 	)
-	go fileEventsListener.Listen()
+	listenDone := make(chan struct{})
+	go func() {
+		defer close(listenDone)
+		fileEventsListener.Listen()
+	}()
 
 	// Start a garbage collector
 	// It will remove unused solutions archives
@@ -367,10 +371,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Graceful shutdown handler.
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-
 	// Initialize the HTTP server.
 	// This step will initialize all the application dependencies.
 	httpExternServer := container.GetHTTPExternServer()
@@ -381,7 +381,7 @@ func main() {
 		// Start the HTTP server.
 		serveErr := httpExternServer.ListenAndServeTLS("", "")
 		if serveErr != nil {
-			sigCh <- syscall.SIGTERM // Triggers graceful shutdown
+			cancel() // Triggers graceful shutdown of the whole application
 
 			if !errors.Is(serveErr, http.ErrServerClosed) {
 				// Do not fatal here as it would break the shutdown process
@@ -399,7 +399,7 @@ func main() {
 		// Start the HTTP server.
 		serveErr := httpInternalServer.ListenAndServeTLS("", "")
 		if serveErr != nil {
-			sigCh <- syscall.SIGTERM // Triggers graceful shutdown
+			cancel() // Triggers graceful shutdown of the whole application
 
 			if !errors.Is(serveErr, http.ErrServerClosed) {
 				// Do not fatal here as it would break the shutdown process
@@ -414,7 +414,7 @@ func main() {
 		setupLog.Info("Starting manager",
 			"NODE_NAME", cfg.NodeName, "DOWNLOAD_BASE_URL", downloadBaseURL,
 		)
-		if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+		if err := mgr.Start(ctx); err != nil {
 			setupLog.Error(err, "Failed to run manager")
 			os.Exit(1)
 		}
@@ -435,8 +435,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Wait for a signal to shut down the server and important services.
-	<-sigCh
+	// Wait for a signal, or a component failure, to shut down the server and
+	// important services.
+	<-ctx.Done()
 
 	// Stop the mount table watcher first: it writes to filenameChan,
 	// which must not be closed while the watcher is still running.
@@ -447,6 +448,9 @@ func main() {
 	setupLog.V(1).Info("closing channels")
 	close(filenameChan)
 	setupLog.V(1).Info("channel filename closed")
+	// Listen writes to the channels below: they must outlive it.
+	<-listenDone
+	setupLog.V(1).Info("file events listener stopped")
 	close(reconcileChan)
 	setupLog.V(1).Info("channel reconcile closed")
 	close(deleteChan)
