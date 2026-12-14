@@ -3,7 +3,7 @@ FROM mcr.microsoft.com/devcontainers/go:1.27-trixie@sha256:74f45fc4c2abe0de9a9ac
 # GOTOOLCHAIN=local. Take Go from the Dockerfile's golang image, so the
 # patch is pinned and matches go.mod.
 RUN rm -rf /usr/local/go
-COPY --from=golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 /usr/local/go /usr/local/go
+COPY --from=golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 /usr/local/go /usr/local/go
 
 # genisoimage is used to generate an ISO file for test E2E
 RUN apt-get update && apt-get install -y --no-install-recommends \
