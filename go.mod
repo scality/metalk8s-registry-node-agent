@@ -1,6 +1,6 @@
 module github.com/scality/metalk8s-registry-node-agent
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/fsnotify/fsnotify v1.10.1
