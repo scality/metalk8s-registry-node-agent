@@ -130,11 +130,11 @@ This layout keeps the **domain** and **use cases** pure Go (no Kubernetes, no HT
 | External HTTPS server    | `cmd/main.go`        | Until shutdown                    |
 | Internal HTTPS server    | `cmd/main.go`        | Until shutdown                    |
 | Garbage collector        | `CleanArchive` UC    | Background loop, started at boot  |
-| FS watcher               | `FileSystemWatcher`  | Background loop, started at boot  |
+| FS watcher               | `FileSystemWatcher`  | Background loop, started at boot; stopped *before* `filenameChan` closes |
 | Mount-table watcher      | `mountwatcher.FileSystem` | Background loop, started at boot; stopped *before* `filenameChan` closes |
 | File-event listener      | `controller.FileEvents` | Triggers reconciles from FS events |
 
-Inter-goroutine communication is performed exclusively through three typed channels created in `main()` (`filenameChan`, `reconcileChan`, `deleteChan`), keeping the dependency container immutable after wiring. The mount-table watcher reuses the existing `filenameChan` rather than introducing a fourth channel — it is therefore shut down first (via `StopWatchMounts`) so that `filenameChan` is never closed while a producer is still writing to it.
+Inter-goroutine communication is performed exclusively through three typed channels created in `main()` (`filenameChan`, `reconcileChan`, `deleteChan`), keeping the dependency container immutable after wiring. The FS watcher and the mount-table watcher both write to `filenameChan` — they are therefore shut down first (via `StopWatchMounts` and `StopWatchFiles`) so that `filenameChan` is never closed while a producer is still writing to it.
 
 ## 5. Custom Resource: `NodeSolutionArchive`
 

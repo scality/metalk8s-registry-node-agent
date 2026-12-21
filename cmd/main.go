@@ -432,10 +432,15 @@ func main() {
 	// important services.
 	<-ctx.Done()
 
-	// Stop the mount table watcher first: it writes to filenameChan,
-	// which must not be closed while the watcher is still running.
+	// Stop the watchers first: they write to filenameChan, which must not
+	// be closed while they are still running.
 	if err := container.GetFileSystemMountWatcher().StopWatchMounts(); err != nil {
 		setupLog.Error(err, "problem stopping mount table watcher")
+	}
+
+	// Stop the watcher for the file system solution archive storage
+	if err := container.GetFileSystemFileWatcher().StopWatchFiles(); err != nil {
+		setupLog.Error(err, "problem stopping file system solution archive storage")
 	}
 
 	setupLog.V(1).Info("closing channels")
@@ -449,12 +454,6 @@ func main() {
 	close(deleteChan)
 	setupLog.V(1).Info("channel delete closed")
 	setupLog.V(1).Info("channels closed")
-
-	// Stop the watcher for the file system solution archive storage
-	if err := container.GetFileSystemFileWatcher().StopWatchFiles(); err != nil {
-		setupLog.Error(err, "problem stopping file system solution archive storage")
-		os.Exit(1)
-	}
 
 	<-mgrDone
 	setupLog.V(1).Info("manager stopped")
