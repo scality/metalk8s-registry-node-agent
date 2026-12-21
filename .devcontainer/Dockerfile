@@ -3,7 +3,7 @@ FROM mcr.microsoft.com/devcontainers/go:1.27-trixie@sha256:74f45fc4c2abe0de9a9ac
 # GOTOOLCHAIN=local. Take Go from the Dockerfile's golang image, so the
 # patch is pinned and matches go.mod.
 RUN rm -rf /usr/local/go
-COPY --from=golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 /usr/local/go /usr/local/go
+COPY --from=golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa /usr/local/go /usr/local/go
 
 # genisoimage is used to generate an ISO file for test E2E
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -20,7 +20,7 @@ RUN curl -sSfLO https://github.com/kubernetes-sigs/kubebuilder/releases/download
     sudo mv kubebuilder_linux_amd64 /usr/local/bin/kubebuilder
 
 # renovate: datasource=github-releases depName=golangci/golangci-lint extractVersion=^v(?<version>.*)$
-ARG GOLANGCI_LINT_VERSION=2.15.0
+ARG GOLANGCI_LINT_VERSION=2.16.0
 
 RUN curl -sSfL  https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh | sudo sh -s -- v${GOLANGCI_LINT_VERSION}
 
