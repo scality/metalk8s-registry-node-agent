@@ -130,11 +130,11 @@ This layout keeps the **domain** and **use cases** pure Go (no Kubernetes, no HT
 | External HTTPS server    | `cmd/main.go`        | Until shutdown                    |
 | Internal HTTPS server    | `cmd/main.go`        | Until shutdown                    |
 | Garbage collector        | `CleanArchive` UC    | Background loop, started at boot  |
-| FS watcher               | `FileSystemWatcher`  | Background loop, started at boot; stopped *before* `filenameChan` closes |
-| Mount-table watcher      | `mountwatcher.FileSystem` | Background loop, started at boot; stopped *before* `filenameChan` closes |
-| File-event listener      | `controller.FileEvents` | Triggers reconciles from FS events |
+| FS watcher               | `FileSystemWatcher`  | Background loop, started at boot  |
+| Mount-table watcher      | `mountwatcher.FileSystem` | Background loop, started at boot  |
+| File-event listener      | `controller.FileEvents` | Triggers reconciles from FS events; returns on context cancellation |
 
-Inter-goroutine communication is performed exclusively through three typed channels created in `main()` (`filenameChan`, `reconcileChan`, `deleteChan`), keeping the dependency container immutable after wiring. The FS watcher and the mount-table watcher both write to `filenameChan` — they are therefore shut down first (via `StopWatchMounts` and `StopWatchFiles`) so that `filenameChan` is never closed while a producer is still writing to it.
+Inter-goroutine communication is performed exclusively through three typed channels created in `main()` (`filenameChan`, `reconcileChan`, `deleteChan`), keeping the dependency container immutable after wiring. The FS watcher, the mount-table watcher and the `FileEvents` requeue goroutines all write to `filenameChan`, so it is never closed: `FileEvents.Listen` returns on context cancellation instead, and every producer gives up its pending send once it is stopped.
 
 ## 5. Custom Resource: `NodeSolutionArchive`
 
@@ -284,7 +284,7 @@ Two design properties follow directly from this layout:
 - **No shared mutable state between goroutines.** The watcher does not know anything about Kubernetes, the dispatcher does not touch the filesystem, and the GC does not call the API server. Each side-effect is owned by exactly one goroutine. The one exception is the mount-table watcher's mount snapshot, which the reconciler updates through the `ArchiveMounter` (`RecordMount` / `RecordUnmount` on mount / unmount); that snapshot is the watcher's private state and is guarded by a mutex, so a controller-initiated unmount is never mistaken for an out-of-band disappearance.
 - **Bounded and self-healing retry.** A transient API error becomes a `filenameChan` re-enqueue; a transient cleanup error becomes a re-`AddWatch` so the next FS event will recreate the deletion request. This keeps the agent eventually consistent without any explicit retry queue.
 
-Channels are created in `cmd/main.go` and closed in reverse order at shutdown (`filenameChan` → `reconcileChan` → `deleteChan`), guaranteeing that each consumer drains before its producer disappears.
+Channels are created in `cmd/main.go`. At shutdown, `main` waits for `FileEvents.Listen` to return before closing `reconcileChan` and `deleteChan`, then waits for the manager to stop. `filenameChan` is never closed.
 
 ## 6. Storage Layout
 

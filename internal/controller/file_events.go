@@ -53,9 +53,17 @@ func NewFileEvents(
 }
 
 // Listen runs in a goroutine, processing FileEventDetails from a channel
+// until the context is cancelled.
 func (f *FileEvents) Listen() {
 	var err error
-	for eventDetails := range f.filenameChan {
+	for {
+		var eventDetails domain.FileEventDetails
+		select {
+		case <-f.ctx.Done():
+			return
+		case eventDetails = <-f.filenameChan:
+		}
+
 		switch eventDetails.Origin {
 		case domain.SolutionArchivesOrigin:
 			err = f.handleSolutionArchiveEvent(eventDetails)
@@ -91,12 +99,9 @@ func (f *FileEvents) Listen() {
 // "the cache is not started" and Listen tried to re-push the event onto a
 // channel it was the only reader of).
 //
-// The context guard prevents leaking goroutines past shutdown; the recover
-// swallows the send-on-closed-channel panic if filenameChan is closed while
-// a requeue is still pending.
+// The context guard prevents leaking goroutines past shutdown.
 func (f *FileEvents) requeue(eventDetails domain.FileEventDetails) {
 	go func() {
-		defer func() { _ = recover() }()
 		select {
 		case f.filenameChan <- eventDetails:
 		case <-f.ctx.Done():

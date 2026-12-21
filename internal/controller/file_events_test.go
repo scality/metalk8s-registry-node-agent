@@ -189,7 +189,6 @@ var _ = Describe("FileEvents", func() {
 	AfterEach(func() {
 		// Clean up
 		testCancel()
-		close(filenameCh)
 		close(reconcileCh)
 		close(deleteCh)
 	})
@@ -769,43 +768,25 @@ var _ = Describe("FileEvents", func() {
 
 		// During shutdown the manager stops reading reconcileChan and the GC may
 		// stop reading deleteChan. Listen must then give up on the pending send
-		// once the application context is cancelled, instead of blocking forever.
+		// and return once the application context is cancelled.
 		DescribeTable("must stop blocking on an unread output channel once the context is cancelled",
 			func(eventDetails domain.FileEventDetails) {
-				go fileEventHandler.Listen()
+				listenDone := make(chan struct{})
+				go func() {
+					defer close(listenDone)
+					fileEventHandler.Listen()
+				}()
 
 				// Nobody reads reconcileCh / deleteCh: Listen blocks on the send.
 				filenameCh <- eventDetails
 
-				// A second event can only be received once Listen is unblocked.
-				// It targets a CR under deletion, so Listen sends nothing for it
-				// and is idle (not in a send) when AfterEach closes the channels.
-				neutralEvent := domain.FileEventDetails{
-					FullPathName: "/archives/test-solution-under-deletion-1.0.1.iso",
-					ObjectName:   "test-solution-under-deletion-1.0.1",
-					IsDir:        false,
-					Origin:       domain.SolutionArchivesOrigin,
-					EventType:    fsnotify.Create.String(),
-				}
-				secondSent := make(chan struct{})
-				go func() {
-					// AfterEach closes filenameCh: swallow the panic if this
-					// send is still pending because the test failed.
-					defer func() { _ = recover() }()
-					select {
-					case filenameCh <- neutralEvent:
-						close(secondSent)
-					case <-time.After(time.Second * 5):
-					}
-				}()
-
-				Consistently(secondSent, time.Millisecond*500).ShouldNot(BeClosed(),
+				Consistently(listenDone, time.Millisecond*500).ShouldNot(BeClosed(),
 					"Listen must be blocked on the unread output channel before cancellation")
 
 				testCancel()
 
-				Eventually(secondSent, time.Second*2).Should(BeClosed(),
-					"Listen must give up the pending send once the context is cancelled")
+				Eventually(listenDone, time.Second*2).Should(BeClosed(),
+					"Listen must give up the pending send and return once the context is cancelled")
 			},
 			Entry("reconcile send (CR exists)", domain.FileEventDetails{
 				FullPathName: "/archives/test-solution-1.0.0.iso",

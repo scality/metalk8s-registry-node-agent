@@ -164,12 +164,16 @@ func (f *FileSystem) watchFiles(filenameChan chan domain.FileEventDetails) {
 		}
 
 		log.Debug("creating FileEventDetails")
-		filenameChan <- domain.FileEventDetails{
+		select {
+		case filenameChan <- domain.FileEventDetails{
 			FullPathName: e.Name,
 			ObjectName:   objectNameVersion,
 			IsDir:        isDir,
 			Origin:       origin,
 			EventType:    e.Op.String(),
+		}:
+		case <-f.stop:
+			return
 		}
 		log.Debug("FileEventDetails created")
 	}

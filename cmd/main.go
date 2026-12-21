@@ -432,8 +432,6 @@ func main() {
 	// important services.
 	<-ctx.Done()
 
-	// Stop the watchers first: they write to filenameChan, which must not
-	// be closed while they are still running.
 	if err := container.GetFileSystemMountWatcher().StopWatchMounts(); err != nil {
 		setupLog.Error(err, "problem stopping mount table watcher")
 	}
@@ -443,12 +441,10 @@ func main() {
 		setupLog.Error(err, "problem stopping file system solution archive storage")
 	}
 
-	setupLog.V(1).Info("closing channels")
-	close(filenameChan)
-	setupLog.V(1).Info("channel filename closed")
 	// Listen writes to the channels below: they must outlive it.
 	<-listenDone
 	setupLog.V(1).Info("file events listener stopped")
+	setupLog.V(1).Info("closing channels")
 	close(reconcileChan)
 	setupLog.V(1).Info("channel reconcile closed")
 	close(deleteChan)
