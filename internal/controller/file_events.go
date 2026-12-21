@@ -327,8 +327,11 @@ func (f *FileEvents) queueReconcile(cr *metalk8sv1alpha1.NodeSolutionArchive) {
 	f.logger.InfoContext(f.ctx, "Found matching Custom Resource, queueing for reconcile",
 		slog.Any("custom_resource", cr.Name),
 	)
-	f.reconcileChan <- event.GenericEvent{
-		Object: cr,
+	// The manager may have stopped reading reconcileChan once shutdown has
+	// started: give up on the send rather than blocking Listen forever.
+	select {
+	case f.reconcileChan <- event.GenericEvent{Object: cr}:
+	case <-f.ctx.Done():
 	}
 }
 
@@ -337,5 +340,9 @@ func (f *FileEvents) queueDeletion(eventDetails domain.FileEventDetails) {
 	f.logger.InfoContext(f.ctx, "no matching Custom Resource, sending to garbage collector",
 		slog.Any("object_name", eventDetails.ObjectName),
 	)
-	f.deleteChan <- eventDetails
+	// Same guard as queueReconcile: never block Listen once shutdown started.
+	select {
+	case f.deleteChan <- eventDetails:
+	case <-f.ctx.Done():
+	}
 }
