@@ -401,7 +401,9 @@ func main() {
 		setupLog.Info("http internal server stopped")
 	}()
 
+	mgrDone := make(chan struct{})
 	go func() {
+		defer close(mgrDone)
 		setupLog.Info("Starting manager",
 			"NODE_NAME", cfg.NodeName, "DOWNLOAD_BASE_URL", downloadBaseURL,
 		)
@@ -453,6 +455,9 @@ func main() {
 		setupLog.Error(err, "problem stopping file system solution archive storage")
 		os.Exit(1)
 	}
+
+	<-mgrDone
+	setupLog.V(1).Info("manager stopped")
 
 	logger.InfoContext(ctx, "service stopped")
 }
