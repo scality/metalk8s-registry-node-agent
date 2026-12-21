@@ -18,6 +18,8 @@ type FileSystem struct {
 	sync.WaitGroup
 	logger                   *slog.Logger
 	watcher                  *fsnotify.Watcher
+	scanEvents               chan fsnotify.Event
+	stop                     chan struct{}
 	store                    service.StorageProvider
 	solutionArchivesLocation string
 	solutionsLocation        string
@@ -37,6 +39,8 @@ func NewFileSystem(
 		store:                    store,
 		solutionArchivesLocation: solutionArchivesLocation,
 		solutionsLocation:        solutionsLocation,
+		scanEvents:               make(chan fsnotify.Event),
+		stop:                     make(chan struct{}),
 	}
 }
 
@@ -89,71 +93,15 @@ func (f *FileSystem) watchFiles(filenameChan chan domain.FileEventDetails) {
 	defer f.Done()
 
 	for {
+		var e fsnotify.Event
 		select {
-		case e, ok := <-f.watcher.Events:
+		case ev, ok := <-f.watcher.Events:
 			if !ok {
 				f.logger.Warn("watcher events channel closed")
 				return
 			}
-			log := f.logger.With(
-				slog.String("source_event_type", e.Op.String()),
-				slog.String("file_name", e.Name),
-			)
-
-			log.Debug("event received")
-
-			if err := f.store.RefreshWatchedFileInfos(); err != nil {
-				log.Error("failed to update watched file infos", slog.Any("error", err))
-			}
-
-			// Determine the origin of the object
-			var origin domain.FileOrigin
-			if strings.HasPrefix(e.Name, f.solutionArchivesLocation) {
-				origin = domain.SolutionArchivesOrigin
-			} else if strings.HasPrefix(e.Name, f.solutionsLocation) {
-				origin = domain.SolutionsOrigin
-			}
-
-			isDir, err := isDirectory(origin, e)
-			if err != nil {
-				if errors.Is(err, domain.ErrStorageProviderNotFound) {
-					log.Debug("object not found to determine if it is a directory", slog.Any("error", err))
-					continue
-				}
-				log.Warn("failed to determine if the object is a directory", slog.Any("error", err))
-				// In our use case, we expect to do nothing if the object is undetermined
-				continue
-			}
-
-			var objectNameVersion string
-			switch origin {
-			case domain.SolutionArchivesOrigin:
-				if isDir {
-					// We consider that the directory is a working bucket
-					objectName, _ := filepath.Rel(f.solutionArchivesLocation, e.Name)
-					objectNameVersion, _ = strings.CutPrefix(objectName, library.FileSystemBucketPrefix)
-				} else {
-					// We consider that the file is a solution archive file
-					fileName := filepath.Base(e.Name)
-					objectNameVersion = strings.TrimSuffix(fileName, ".iso")
-				}
-			case domain.SolutionsOrigin:
-				/* objectName should be:
-				 * <solution>: for a solution directory
-				 * <solution>/<version>: for a mount point directory
-				 */
-				objectNameVersion, _ = filepath.Rel(f.solutionsLocation, e.Name)
-			}
-
-			log.Debug("creating FileEventDetails")
-			filenameChan <- domain.FileEventDetails{
-				FullPathName: e.Name,
-				ObjectName:   objectNameVersion,
-				IsDir:        isDir,
-				Origin:       origin,
-				EventType:    e.Op.String(),
-			}
-			log.Debug("FileEventDetails created")
+			e = ev
+		case e = <-f.scanEvents:
 		case err, ok := <-f.watcher.Errors:
 			if !ok {
 				f.logger.Warn("watcher errors channel closed")
@@ -162,7 +110,68 @@ func (f *FileSystem) watchFiles(filenameChan chan domain.FileEventDetails) {
 			}
 
 			f.logger.Error("watcher error", slog.Any("error", err))
+			continue
 		}
+
+		log := f.logger.With(
+			slog.String("source_event_type", e.Op.String()),
+			slog.String("file_name", e.Name),
+		)
+
+		log.Debug("event received")
+
+		if err := f.store.RefreshWatchedFileInfos(); err != nil {
+			log.Error("failed to update watched file infos", slog.Any("error", err))
+		}
+
+		// Determine the origin of the object
+		var origin domain.FileOrigin
+		if strings.HasPrefix(e.Name, f.solutionArchivesLocation) {
+			origin = domain.SolutionArchivesOrigin
+		} else if strings.HasPrefix(e.Name, f.solutionsLocation) {
+			origin = domain.SolutionsOrigin
+		}
+
+		isDir, err := isDirectory(origin, e)
+		if err != nil {
+			if errors.Is(err, domain.ErrStorageProviderNotFound) {
+				log.Debug("object not found to determine if it is a directory", slog.Any("error", err))
+				continue
+			}
+			log.Warn("failed to determine if the object is a directory", slog.Any("error", err))
+			// In our use case, we expect to do nothing if the object is undetermined
+			continue
+		}
+
+		var objectNameVersion string
+		switch origin {
+		case domain.SolutionArchivesOrigin:
+			if isDir {
+				// We consider that the directory is a working bucket
+				objectName, _ := filepath.Rel(f.solutionArchivesLocation, e.Name)
+				objectNameVersion, _ = strings.CutPrefix(objectName, library.FileSystemBucketPrefix)
+			} else {
+				// We consider that the file is a solution archive file
+				fileName := filepath.Base(e.Name)
+				objectNameVersion = strings.TrimSuffix(fileName, ".iso")
+			}
+		case domain.SolutionsOrigin:
+			/* objectName should be:
+			 * <solution>: for a solution directory
+			 * <solution>/<version>: for a mount point directory
+			 */
+			objectNameVersion, _ = filepath.Rel(f.solutionsLocation, e.Name)
+		}
+
+		log.Debug("creating FileEventDetails")
+		filenameChan <- domain.FileEventDetails{
+			FullPathName: e.Name,
+			ObjectName:   objectNameVersion,
+			IsDir:        isDir,
+			Origin:       origin,
+			EventType:    e.Op.String(),
+		}
+		log.Debug("FileEventDetails created")
 	}
 }
 
@@ -202,13 +211,14 @@ func (f *FileSystem) StartWatchFiles(filenameChan chan domain.FileEventDetails) 
 			errors.CausedBy(err),
 		)
 	}
+	f.Add(1)
 	go func(dEntries []os.DirEntry) {
+		defer f.Done()
 		for _, dirEntry := range dEntries {
 			f.logger.Debug("creating an event for object " + dirEntry.Name())
 			if !strings.HasPrefix(dirEntry.Name(), f.store.ControlDir()) {
-				f.watcher.Events <- fsnotify.Event{
-					Name: filepath.Join(f.solutionArchivesLocation, dirEntry.Name()),
-					Op:   fsnotify.Create,
+				if !f.sendScanEvent(filepath.Join(f.solutionArchivesLocation, dirEntry.Name())) {
+					return
 				}
 			}
 		}
@@ -246,20 +256,33 @@ func (f *FileSystem) StartWatchFiles(filenameChan chan domain.FileEventDetails) 
 
 		continue
 	}
+	f.Add(1)
 	go func(dEntries []string) {
+		defer f.Done()
 		for _, dirEntry := range dEntries {
 			f.logger.Debug("creating an event for object " + dirEntry)
-			f.watcher.Events <- fsnotify.Event{
-				Name: dirEntry,
-				Op:   fsnotify.Create,
+			if !f.sendScanEvent(dirEntry) {
+				return
 			}
 		}
 	}(dirEntriesToAnalyze)
 	return nil
 }
 
+// sendScanEvent reports false once the watcher is stopping.
+func (f *FileSystem) sendScanEvent(name string) bool {
+	select {
+	case f.scanEvents <- fsnotify.Event{Name: name, Op: fsnotify.Create}:
+		return true
+	case <-f.stop:
+		return false
+	}
+}
+
 func (f *FileSystem) StopWatchFiles() error {
 	defer f.Wait()
+
+	close(f.stop)
 
 	if err := f.watcher.Close(); err != nil {
 		return errors.Wrap(domain.ErrStorageProviderInternal,
