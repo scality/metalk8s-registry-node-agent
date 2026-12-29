@@ -461,6 +461,8 @@ The agent assumes **strict per-archive serialisation**:
 
 The agent never trusts a peer's `status.url` blindly. The peer server certificate must be issued by the internal CA and match the host of that URL (an IP SAN for `DOWNLOAD_HOST`). Chunks fetched from that URL are then validated both per-chunk (`Content-Digest`) and end-to-end (`ValidateArchive`).
 
+Certificates are checked only when a TLS connection opens. Both servers and the download client close a connection after 2 min idle, so an old certificate or CA is not trusted for longer on an unused connection. The download client also closes its idle connections as soon as its own certificate or the internal server CA is reloaded. A renewal on the peer side is seen at the next connection.
+
 When a CA file is not valid (unreadable, a broken certificate block, or no certificate), the agent keeps the previous CA pool and sets `registry_nsoa_ca_reload_failed` to 1. It logs an error only when the failure starts or changes, and an info message when the file is valid again.
 
 ## 12. Observability
