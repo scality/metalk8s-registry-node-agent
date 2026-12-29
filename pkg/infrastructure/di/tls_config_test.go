@@ -47,6 +47,8 @@ func newTestContainer(t *testing.T) (*Container, *testPKI) {
 
 	cfg := &config.Environment{}
 	cfg.Logger.LogLevel = "error"
+	cfg.SolutionArchivesLocation = t.TempDir()
+	cfg.SolutionsLocation = t.TempDir()
 	cfg.Extern.ServerTLS.CertFilePath = path("extern-server.crt")
 	cfg.Extern.ServerTLS.KeyFilePath = path("extern-server.key")
 	cfg.Extern.ServerAuthN.CACertFilePath = path("extern-client-ca.crt")
