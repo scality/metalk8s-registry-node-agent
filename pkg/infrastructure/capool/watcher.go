@@ -35,8 +35,9 @@ type Watcher struct {
 	recorder service.MetricsRecorder
 	ca       string
 
-	pool    atomic.Pointer[x509.CertPool]
-	lastPEM []byte
+	pool     atomic.Pointer[x509.CertPool]
+	callback atomic.Pointer[func()]
+	lastPEM  []byte
 }
 
 // New reads the CA bundle at path and returns a Watcher that serves it.
@@ -70,6 +71,12 @@ func (w *Watcher) WithFailureRecorder(recorder service.MetricsRecorder, ca strin
 		recorder.SetCAReloadFailed(ca, false)
 	}
 	return w
+}
+
+// RegisterCallback sets the function called after each replacement of the pool.
+// It can be called while the watcher runs.
+func (w *Watcher) RegisterCallback(callback func()) {
+	w.callback.Store(&callback)
 }
 
 // Pool returns the CA pool built from the last valid content of the file.
@@ -123,6 +130,9 @@ func (w *Watcher) tick(ctx context.Context, failure string) string {
 	}
 	if updated {
 		w.logger.InfoContext(ctx, "CA pool updated", slog.String("path", w.path))
+		if callback := w.callback.Load(); callback != nil {
+			(*callback)()
+		}
 	}
 	return ""
 }

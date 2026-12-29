@@ -299,6 +299,31 @@ func TestStartReloadsRenewedCA(t *testing.T) {
 	}
 }
 
+func TestStartCallsCallbackOnNewPoolOnly(t *testing.T) {
+	caV1, caV2 := capooltest.NewCA(t, "v1"), capooltest.NewCA(t, "v2")
+	path := filepath.Join(t.TempDir(), "ca.crt")
+	capooltest.WriteFile(t, path, caV1.PEM)
+
+	w := newWatcher(t, path)
+	startWatcher(t, w)
+
+	var calls atomic.Int32
+	w.RegisterCallback(func() { calls.Add(1) })
+
+	capooltest.WriteFile(t, path, []byte("broken"))
+	time.Sleep(5 * testInterval)
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("callback called %d times without a new pool", got)
+	}
+
+	capooltest.WriteFile(t, path, caV2.PEM)
+	eventually(t, func() bool { return calls.Load() == 1 }, "callback not called after the renewal")
+	time.Sleep(5 * testInterval)
+	if got := calls.Load(); got != 1 {
+		t.Errorf("callback called %d times for one renewal", got)
+	}
+}
+
 func TestStartKeepsPoolOnInvalidContent(t *testing.T) {
 	ca := capooltest.NewCA(t, "ca")
 	path := filepath.Join(t.TempDir(), "ca.crt")
