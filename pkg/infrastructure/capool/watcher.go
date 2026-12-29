@@ -22,6 +22,9 @@ import (
 // defaultWatchInterval is the delay between two reads of the CA bundle file.
 const defaultWatchInterval = 10 * time.Second
 
+// dialTimeout limits the TCP connection and the TLS handshake together.
+const dialTimeout = 10 * time.Second
+
 // Watcher holds the CA pool built from a PEM bundle file and reloads it when
 // the file content changes, so a renewed CA is trusted without a restart.
 type Watcher struct {
@@ -164,7 +167,8 @@ func (w *Watcher) DialTLSContext(base *tls.Config) func(ctx context.Context, net
 			})
 		}
 
-		return (&tls.Dialer{Config: config}).DialContext(ctx, network, addr)
+		dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: dialTimeout}, Config: config}
+		return dialer.DialContext(ctx, network, addr)
 	}
 }
 
