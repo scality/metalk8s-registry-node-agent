@@ -4,6 +4,7 @@ package di
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"io"
 	"log/slog"
@@ -30,6 +31,11 @@ func (c *Container) GetHTTPInternClient() *http.Client {
 			transport.TLSClientConfig = c.InternTLSClientConfig
 		} else {
 			transport.DialTLSContext = c.getInternServerCAWatcher().DialTLSContext(c.getInternTLSClientConfig())
+			// Certificates are checked only when a connection opens, so a renewal closes the idle ones.
+			c.getInternServerCAWatcher().RegisterCallback(transport.CloseIdleConnections)
+			c.getInternClientCertWatcher().RegisterCallback(func(tls.Certificate) {
+				transport.CloseIdleConnections()
+			})
 		}
 		c.httpInternClient = &http.Client{Transport: transport}
 	}
