@@ -189,7 +189,6 @@ var _ = Describe("FileEvents", func() {
 	AfterEach(func() {
 		// Clean up
 		testCancel()
-		close(filenameCh)
 		close(reconcileCh)
 		close(deleteCh)
 	})
@@ -766,6 +765,44 @@ var _ = Describe("FileEvents", func() {
 					"Listen must retry the failing event via the async requeue; "+
 						"a stuck synchronous send would keep listCalls at 1")
 		})
+
+		// During shutdown the manager stops reading reconcileChan and the GC may
+		// stop reading deleteChan. Listen must then give up on the pending send
+		// and return once the application context is cancelled.
+		DescribeTable("must stop blocking on an unread output channel once the context is cancelled",
+			func(eventDetails domain.FileEventDetails) {
+				listenDone := make(chan struct{})
+				go func() {
+					defer close(listenDone)
+					fileEventHandler.Listen()
+				}()
+
+				// Nobody reads reconcileCh / deleteCh: Listen blocks on the send.
+				filenameCh <- eventDetails
+
+				Consistently(listenDone, time.Millisecond*500).ShouldNot(BeClosed(),
+					"Listen must be blocked on the unread output channel before cancellation")
+
+				testCancel()
+
+				Eventually(listenDone, time.Second*2).Should(BeClosed(),
+					"Listen must give up the pending send and return once the context is cancelled")
+			},
+			Entry("reconcile send (CR exists)", domain.FileEventDetails{
+				FullPathName: "/archives/test-solution-1.0.0.iso",
+				ObjectName:   "test-solution-1.0.0",
+				IsDir:        false,
+				Origin:       domain.SolutionArchivesOrigin,
+				EventType:    fsnotify.Create.String(),
+			}),
+			Entry("deletion send (no CR)", domain.FileEventDetails{
+				FullPathName: "/archives/test-solution-non-existent-1.0.2.iso",
+				ObjectName:   "test-solution-non-existent-1.0.2",
+				IsDir:        false,
+				Origin:       domain.SolutionArchivesOrigin,
+				EventType:    fsnotify.Create.String(),
+			}),
+		)
 	})
 
 	Context("When processing SolutionsOrigin events", func() {

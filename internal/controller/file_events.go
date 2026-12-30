@@ -53,9 +53,17 @@ func NewFileEvents(
 }
 
 // Listen runs in a goroutine, processing FileEventDetails from a channel
+// until the context is cancelled.
 func (f *FileEvents) Listen() {
 	var err error
-	for eventDetails := range f.filenameChan {
+	for {
+		var eventDetails domain.FileEventDetails
+		select {
+		case <-f.ctx.Done():
+			return
+		case eventDetails = <-f.filenameChan:
+		}
+
 		switch eventDetails.Origin {
 		case domain.SolutionArchivesOrigin:
 			err = f.handleSolutionArchiveEvent(eventDetails)
@@ -91,12 +99,9 @@ func (f *FileEvents) Listen() {
 // "the cache is not started" and Listen tried to re-push the event onto a
 // channel it was the only reader of).
 //
-// The context guard prevents leaking goroutines past shutdown; the recover
-// swallows the send-on-closed-channel panic if filenameChan is closed while
-// a requeue is still pending.
+// The context guard prevents leaking goroutines past shutdown.
 func (f *FileEvents) requeue(eventDetails domain.FileEventDetails) {
 	go func() {
-		defer func() { _ = recover() }()
 		select {
 		case f.filenameChan <- eventDetails:
 		case <-f.ctx.Done():
@@ -327,8 +332,11 @@ func (f *FileEvents) queueReconcile(cr *metalk8sv1alpha1.NodeSolutionArchive) {
 	f.logger.InfoContext(f.ctx, "Found matching Custom Resource, queueing for reconcile",
 		slog.Any("custom_resource", cr.Name),
 	)
-	f.reconcileChan <- event.GenericEvent{
-		Object: cr,
+	// The manager may have stopped reading reconcileChan once shutdown has
+	// started: give up on the send rather than blocking Listen forever.
+	select {
+	case f.reconcileChan <- event.GenericEvent{Object: cr}:
+	case <-f.ctx.Done():
 	}
 }
 
@@ -337,5 +345,9 @@ func (f *FileEvents) queueDeletion(eventDetails domain.FileEventDetails) {
 	f.logger.InfoContext(f.ctx, "no matching Custom Resource, sending to garbage collector",
 		slog.Any("object_name", eventDetails.ObjectName),
 	)
-	f.deleteChan <- eventDetails
+	// Same guard as queueReconcile: never block Listen once shutdown started.
+	select {
+	case f.deleteChan <- eventDetails:
+	case <-f.ctx.Done():
+	}
 }
