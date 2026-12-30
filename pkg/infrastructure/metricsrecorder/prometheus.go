@@ -24,6 +24,7 @@ type Prometheus struct {
 	archiveState      *prometheus.GaugeVec
 	integrityFailures *prometheus.CounterVec
 	uploadRequests    *prometheus.CounterVec
+	caReloadFailed    *prometheus.GaugeVec
 
 	mu              sync.Mutex
 	trackedArchives map[archiveKey]struct{}
@@ -52,6 +53,10 @@ func NewPrometheus(registerer prometheus.Registerer) *Prometheus {
 			Name: "registry_nsoa_upload_requests_total",
 			Help: "Number of upload requests handled by the external API, by solution archive and HTTP status code.",
 		}, []string{labelName, labelVersion, "code"})),
+		caReloadFailed: register(registerer, prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "registry_nsoa_ca_reload_failed",
+			Help: "1 when the last reload of a CA bundle file failed and the previous CA pool is kept, else 0.",
+		}, []string{"ca"})),
 		trackedArchives: map[archiveKey]struct{}{},
 	}
 }
@@ -114,6 +119,11 @@ func (p *Prometheus) IncUploadRequest(solutionArchive *domain.SolutionArchive, s
 		name, version = solutionArchive.Name, solutionArchive.Version
 	}
 	p.uploadRequests.WithLabelValues(name, version, strconv.Itoa(statusCode)).Inc()
+}
+
+// SetCAReloadFailed reports whether the last reload of the CA bundle file named by ca failed.
+func (p *Prometheus) SetCAReloadFailed(ca string, failed bool) {
+	p.caReloadFailed.WithLabelValues(ca).Set(boolToFloat(failed))
 }
 
 func boolToFloat(b bool) float64 {

@@ -20,7 +20,7 @@ The **MetalK8s Registry Node Agent** ("the agent") proposes a workflow with a Ku
 - **Peer-to-peer replication**: once an archive is available on a single registry node, the other registry nodes pull it from peers (no central storage required).
 - **End-to-end integrity**: optionally, verify the SHA-256 of the full archive against the value declared in the CR, and the SHA-256 of every downloaded chunk on the wire (`Content-Digest` trailer, RFC 9530).
 - **Defense in depth**: TLS for confidentiality, mTLS for authentication on both the upload (external) and download (internal) endpoints.
-- **Self-healing storage**: a periodic garbage collector removes archives, buckets and mount points that no longer match any active resource.
+- **Self-healing storage**: a periodic garbage collector removes archives, buckets and mount points that no longer match any active resource. It can be disabled with `REGISTRY_DISABLE_GC=true`, for example to copy an archive on disk before its resource is created.
 - **Operational visibility**: status sub-resource exposes `Initialized`, `Available`, `Served` flags and `Conditions`; standard liveness / readiness probes are exposed for Kubernetes.
 
 ### 2.2 Non-Goals
@@ -133,6 +133,7 @@ This layout keeps the **domain** and **use cases** pure Go (no Kubernetes, no HT
 | FS watcher               | `FileSystemWatcher`  | Background loop, started at boot  |
 | Mount-table watcher      | `mountwatcher.FileSystem` | Background loop, started at boot  |
 | File-event listener      | `controller.FileEvents` | Triggers reconciles from FS events; returns on context cancellation |
+| TLS file watchers (×6)   | controller-runtime mgr | Added with `mgr.Add`, stopped with the manager. Key pairs (`certwatcher`) and CA bundles (`capool.Watcher`, read every 10 s) |
 
 Inter-goroutine communication is performed exclusively through three typed channels created in `main()` (`filenameChan`, `reconcileChan`, `deleteChan`), keeping the dependency container immutable after wiring. The FS watcher, the mount-table watcher and the `FileEvents` requeue goroutines all write to `filenameChan`, so it is never closed: `FileEvents.Listen` returns on context cancellation instead, and every producer gives up its pending send once it is stopped.
 
@@ -154,6 +155,8 @@ spec:
 ```
 
 Immutability is enforced by **CEL validation rules** declared on the CRD itself, plus a defensive admission webhook (`internal/webhook/v1alpha1/nodesolutionarchive_webhook.go`).
+
+One Service serves the webhook of all node agents, so the admission request is not always handled by the agent of the target node. For this reason, the webhook does not check the local host (see MK8S-582).
 
 ### 5.2 Status
 
@@ -288,7 +291,7 @@ Channels are created in `cmd/main.go`. At shutdown, `main` waits for `FileEvents
 
 ## 6. Storage Layout
 
-Two directories are managed (locations are configurable):
+Two directories are managed (locations are configurable). At start, the `setup` init container reads the same variables and gives both directories to the non-root user of the agent:
 
 ```
 ${SOLUTION_ARCHIVES_LOCATION}/        # default: /archives
@@ -449,14 +452,16 @@ The agent assumes **strict per-archive serialisation**:
 | Concern               | Mitigation                                                                 |
 |-----------------------|----------------------------------------------------------------------------|
 | Confidentiality       | TLS on both APIs.      |
-| Authentication        | mTLS on both APIs; client CAs are operator-supplied and rotated by `cert-manager`. |
+| Authentication        | mTLS on both APIs; client CAs are operator-supplied and rotated by `cert-manager`. Key pairs and CA files are reloaded without a restart. |
 | Authorization         | Kubernetes RBAC for NSA + status + finalizers (kubebuilder markers in the controller). |
 | Integrity (at rest)   | SHA-256 of the full archive recomputed by `ValidateArchive`.               |
 | Integrity (on wire)   | Per-chunk SHA-256 in the `Content-Digest` trailer (RFC 9530).              |
 | Tampering of CRs      | CEL `XValidation: "self == oldSelf"` on every meaningful field; webhook as defence in depth. |
 | Privilege of pod      | Runs only on labelled nodes via the operator's `StatefulSet` node selector.  |
 
-The agent never trusts a peer's `status.url` blindly: chunks fetched from that URL are validated both per-chunk (`Content-Digest`) and end-to-end (`ValidateArchive`).
+The agent never trusts a peer's `status.url` blindly. The peer server certificate must be issued by the internal CA and match the host of that URL (an IP SAN for `DOWNLOAD_HOST`). Chunks fetched from that URL are then validated both per-chunk (`Content-Digest`) and end-to-end (`ValidateArchive`).
+
+When a CA file is not valid (unreadable, a broken certificate block, or no certificate), the agent keeps the previous CA pool and sets `registry_nsoa_ca_reload_failed` to 1. It logs an error only when the failure starts or changes, and an info message when the file is valid again.
 
 ## 12. Observability
 
@@ -468,6 +473,7 @@ The agent never trusts a peer's `status.url` blindly: chunks fetched from that U
   | `registry_nsoa_state`                    | Gauge   | `name`, `version`, `state=initialized\|available\|served` |
   | `registry_nsoa_integrity_failures_total` | Counter | `name`, `version`, `stage=chunk_digest\|archive_checksum` |
   | `registry_nsoa_upload_requests_total`    | Counter | `name`, `version`, `code` |
+  | `registry_nsoa_ca_reload_failed`         | Gauge   | `ca=external_client_ca\|internal_client_ca\|internal_server_ca` |
 
   The node is implicit: each agent pod is a distinct scrape target of the `ServiceMonitor` (labelled `scality.metalk8s/monitor: "true"`). The per-archive series (`name` / `version`) are dropped when the NSA finalizer runs. Upload requests targeting an archive with no local NSA are counted under `name` / `version` = `unknown`, which keeps the cardinality bounded.
 - **Resource status**: `kubectl get nsoa` shows `Initialized`, `Available`, `Served` columns so operators can spot any node lagging behind without reading logs.

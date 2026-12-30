@@ -26,3 +26,6 @@ patches:
 - path: security_context_patch.yaml
   target:
     kind: StatefulSet
+- path: tools_container_patch.yaml
+  target:
+    kind: StatefulSet

@@ -339,7 +339,7 @@ func main() {
 	// Start a garbage collector
 	// It will remove unused solutions archives
 	go func() {
-		setupLog.Info("starting garbage collector")
+		setupLog.Info("starting garbage collector", "disabled", cfg.DisableGC)
 		container.GetCleanArchivesUseCase().Execute(ctx)
 	}()
 
@@ -349,6 +349,15 @@ func main() {
 	for _, certWatcher := range container.GetCertWatchers() {
 		if err := mgr.Add(certWatcher); err != nil {
 			setupLog.Error(err, "unable to add application certificate watcher to manager")
+			os.Exit(1)
+		}
+	}
+
+	// Add the CA bundle watchers to the manager so renewed CAs are trusted live.
+	setupLog.Info("Adding application CA watchers to manager")
+	for _, caWatcher := range container.GetCAWatchers() {
+		if err := mgr.Add(caWatcher); err != nil {
+			setupLog.Error(err, "unable to add application CA watcher to manager")
 			os.Exit(1)
 		}
 	}

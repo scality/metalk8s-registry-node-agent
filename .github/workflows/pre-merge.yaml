@@ -16,22 +16,18 @@ jobs:
       is-latest: false
       is-stable: false
 
-  go-generate:
-    runs-on: ubuntu-26.04
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: 'go.mod'
-
-      - name: Ensure go generate as been run if needed
-        # We run go generate and then check if there are any changes
-        run: |
-          go generate ./... &&
-          git diff --quiet
+  go-generated:
+    # On a Renovate branch, pushes the regenerated code itself.
+    uses: scality/workflows/.github/workflows/go-generated.yaml@bcbf0601cfb599206037276a42b51f5ffb8ad850 # v2.15.1
+    secrets:
+      ACTIONS_APP_PRIVATE_KEY: ${{ secrets.ACTIONS_APP_PRIVATE_KEY }}
+    with:
+      commands: |
+        go mod tidy
+        go generate ./...
+        make manifests generate
+      push-to-renovate-branches: true
+      actions-app-id: ${{ vars.ACTIONS_APP_ID }}
 
   lint:
     runs-on: ubuntu-26.04
@@ -39,11 +35,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: 'go.mod'
       - name: Run linters
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: v2.15.0
 
@@ -72,7 +68,7 @@ jobs:
     if: always()
     needs:
       - build
-      - go-generate
+      - go-generated
       - lint
       - test
       - test-e2e

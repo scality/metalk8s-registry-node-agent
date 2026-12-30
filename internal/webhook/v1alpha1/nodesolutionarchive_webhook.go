@@ -56,6 +56,10 @@ type NodeSolutionArchiveValidator struct {
 
 var _ admission.Validator[*metalk8sv1alpha1.NodeSolutionArchive] = &NodeSolutionArchiveValidator{}
 
+// NOTE: one Service serves the webhook of all node agents, so this request
+// can be for an NSA of any node. Do not check the local host here before
+// the routing per node is done (MK8S-582).
+
 // ValidateCreate implements admission.Validator so a webhook will be registered for the type NodeSolutionArchive.
 func (v *NodeSolutionArchiveValidator) ValidateCreate(ctx context.Context, obj *metalk8sv1alpha1.NodeSolutionArchive) (admission.Warnings, error) {
 	nodesolutionarchivelog.Info("Validation for NodeSolutionArchive upon creation", "name", obj.GetName())

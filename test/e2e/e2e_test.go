@@ -63,6 +63,17 @@ var controllerPodNameByNode = make(map[string]string)
 var tlsConfig *tls.Config
 var controllerPodName string
 
+// toolsContainer is the e2e sidecar running the test commands: the manager
+// image is distroless, it has no shell nor mount/umount tools.
+// See test/e2e/tools_container_patch.yaml.
+const toolsContainer = "e2e-tools"
+
+// toolsCommand returns a command running args in the tools container of podName.
+func toolsCommand(podName string, args ...string) *exec.Cmd {
+	return exec.Command("kubectl", append(
+		[]string{"exec", "-n", namespace, podName, "-c", toolsContainer, "--"}, args...)...)
+}
+
 var _ = Describe("Manager", Ordered, func() {
 	// Before running the tests, set up the environment by creating the namespace,
 	// installing CRDs and deploying the controller and related certificates.
@@ -485,7 +496,7 @@ var _ = Describe("Manager", Ordered, func() {
 			By("manually unmounting the solution archive")
 			podName := controllerPodNameByNode[nodeName]
 			// Use force unmount (-f) to handle the case where the mount is still in use
-			cmd := exec.Command("kubectl", "exec", "-n", namespace, podName, "--",
+			cmd := toolsCommand(podName,
 				"umount", "-f", mountPoint)
 			output, err := utils.Run(cmd)
 			fmt.Fprintf(GinkgoWriter, "Unmount command output: %s\n", output) // nolint: errcheck // No need to check.
@@ -517,7 +528,7 @@ var _ = Describe("Manager", Ordered, func() {
 
 			By("creating a fake solution archive file")
 			solutionArchiveFilePath := fmt.Sprintf("/archives/%s", "metalk8s-fake-solution-archive.iso")
-			cmd := exec.Command("kubectl", "exec", "-n", namespace, targetPodName, "--",
+			cmd := toolsCommand(targetPodName,
 				"sh", "-c", "echo 'fake' > "+solutionArchiveFilePath)
 			output, err := utils.Run(cmd)
 			fmt.Fprintf(GinkgoWriter, "Create command output: %s\n", output) // nolint: errcheck // No need to check.
@@ -528,7 +539,7 @@ var _ = Describe("Manager", Ordered, func() {
 
 			By("verifying the fake solution archive file is deleted from /archives directory")
 			Eventually(func(g Gomega) {
-				cmd := exec.Command("kubectl", "exec", "-n", namespace, targetPodName, "--",
+				cmd := toolsCommand(targetPodName,
 					"test", "-f", solutionArchiveFilePath)
 				_, err := utils.Run(cmd)
 				g.Expect(err).To(HaveOccurred(), "solution archive file should not exist in /archives directory")
@@ -542,7 +553,7 @@ var _ = Describe("Manager", Ordered, func() {
 
 			By("creating a fake solution archive directory")
 			solutionArchiveDirPath := fmt.Sprintf("/archives/%s", "metalk8s-fake-solution-archive")
-			cmd := exec.Command("kubectl", "exec", "-n", namespace, targetPodName, "--",
+			cmd := toolsCommand(targetPodName,
 				"sh", "-c", "mkdir -p "+solutionArchiveDirPath)
 			output, err := utils.Run(cmd)
 			fmt.Fprintf(GinkgoWriter, "Create command output: %s\n", output) // nolint: errcheck // No need to check.
@@ -553,7 +564,7 @@ var _ = Describe("Manager", Ordered, func() {
 
 			By("verifying the fake solution archive directory is deleted from /archives directory")
 			Eventually(func(g Gomega) {
-				cmd := exec.Command("kubectl", "exec", "-n", namespace, targetPodName, "--",
+				cmd := toolsCommand(targetPodName,
 					"test", "-d", solutionArchiveDirPath)
 				_, err := utils.Run(cmd)
 				g.Expect(err).To(HaveOccurred(), "solution archive directory should not exist in /archives directory")
@@ -569,7 +580,7 @@ var _ = Describe("Manager", Ordered, func() {
 
 			By("creating a fake solution file")
 			solutionFilePath := fmt.Sprintf("/solutions/%s", "metalk8s-fake-solution.txt")
-			cmd := exec.Command("kubectl", "exec", "-n", namespace, targetPodName, "--",
+			cmd := toolsCommand(targetPodName,
 				"sh", "-c", "echo 'fake' > "+solutionFilePath)
 			output, err := utils.Run(cmd)
 			fmt.Fprintf(GinkgoWriter, "Create command output: %s\n", output) // nolint: errcheck // No need to check.
@@ -580,7 +591,7 @@ var _ = Describe("Manager", Ordered, func() {
 
 			By("verifying the fake solution file is deleted from /solutions directory")
 			Eventually(func(g Gomega) {
-				cmd := exec.Command("kubectl", "exec", "-n", namespace, targetPodName, "--",
+				cmd := toolsCommand(targetPodName,
 					"test", "-f", solutionFilePath)
 				_, err := utils.Run(cmd)
 				g.Expect(err).To(HaveOccurred(), "solution file should not exist in /solutions directory")
@@ -594,7 +605,7 @@ var _ = Describe("Manager", Ordered, func() {
 
 			By("creating a 1-level deep fake solution directory")
 			solutionDirPath1 := fmt.Sprintf("/solutions/%s", "metalk8s-fake-solution-archive1")
-			cmd := exec.Command("kubectl", "exec", "-n", namespace, targetPodName, "--",
+			cmd := toolsCommand(targetPodName,
 				"sh", "-c", "mkdir -p "+solutionDirPath1)
 			output, err := utils.Run(cmd)
 			fmt.Fprintf(GinkgoWriter, "Create command output: %s\n", output) // nolint: errcheck // No need to check.
@@ -603,7 +614,7 @@ var _ = Describe("Manager", Ordered, func() {
 			By("creating a 2-level deep fake solution directories")
 			solutionDirPath2 := fmt.Sprintf("/solutions/%s", "metalk8s-fake-solution-archive2")
 			solutionSubDirPath2 := fmt.Sprintf("%s/%s", solutionDirPath2, "3.2.1")
-			cmd = exec.Command("kubectl", "exec", "-n", namespace, targetPodName, "--",
+			cmd = toolsCommand(targetPodName,
 				"sh", "-c", "mkdir -p "+solutionSubDirPath2)
 			output, err = utils.Run(cmd)
 			fmt.Fprintf(GinkgoWriter, "Create command output: %s\n", output) // nolint: errcheck // No need to check.
@@ -614,7 +625,7 @@ var _ = Describe("Manager", Ordered, func() {
 
 			By("verifying the 1-level deep fake solution directory is deleted from /solutions directory")
 			Eventually(func(g Gomega) {
-				cmd := exec.Command("kubectl", "exec", "-n", namespace, targetPodName, "--",
+				cmd := toolsCommand(targetPodName,
 					"test", "-d", solutionDirPath1)
 				_, err := utils.Run(cmd)
 				g.Expect(err).To(HaveOccurred(), "1-level deep fake directory should be deleted")
@@ -622,14 +633,14 @@ var _ = Describe("Manager", Ordered, func() {
 
 			By("verifying the 2-level deep fake solution directory are deleted from /solutions directory")
 			Eventually(func(g Gomega) {
-				cmd := exec.Command("kubectl", "exec", "-n", namespace, targetPodName, "--",
+				cmd := toolsCommand(targetPodName,
 					"test", "-d", solutionSubDirPath2)
 				_, err := utils.Run(cmd)
 				g.Expect(err).To(HaveOccurred(), "2-level deep fake directory should be deleted")
 			}, time.Minute, 5*time.Second).Should(Succeed())
 
 			Eventually(func(g Gomega) {
-				cmd := exec.Command("kubectl", "exec", "-n", namespace, targetPodName, "--",
+				cmd := toolsCommand(targetPodName,
 					"test", "-d", solutionDirPath2)
 				_, err := utils.Run(cmd)
 				g.Expect(err).To(HaveOccurred(), "2-level deep fake directory should be deleted")
@@ -661,7 +672,7 @@ var _ = Describe("Manager", Ordered, func() {
 			By("manually updating the solution archive")
 			podName := controllerPodNameByNode[nodeName]
 			solutionArchiveFilePath := fmt.Sprintf("/archives/%s-%s.iso", solutionArchive.name, solutionArchive.version)
-			cmd := exec.Command("kubectl", "exec", "-n", namespace, podName, "--",
+			cmd := toolsCommand(podName,
 				"sh", "-c", "echo 'fake' > "+solutionArchiveFilePath)
 			_, err = utils.Run(cmd)
 			Expect(err).NotTo(HaveOccurred(), "update should succeed")
@@ -703,7 +714,7 @@ var _ = Describe("Manager", Ordered, func() {
 			By("manually deleting the solution archive file")
 			podName := controllerPodNameByNode[nodeName]
 			solutionArchiveFilePath := fmt.Sprintf("/archives/%s-%s.iso", solutionArchive.name, solutionArchive.version)
-			cmd := exec.Command("kubectl", "exec", "-n", namespace, podName, "--",
+			cmd := toolsCommand(podName,
 				"sh", "-c", "rm -f "+solutionArchiveFilePath)
 			output, err := utils.Run(cmd)
 			fmt.Fprintf(GinkgoWriter, "deleting command output: %s\n", output) // nolint: errcheck // No need to check.
@@ -1282,7 +1293,7 @@ func (nsa *NodeSolutionArchiveForTest) hasDownloadURLOnNode(nodeName string, exp
 func (nsa *NodeSolutionArchiveForTest) fileExistsOnNode(nodeName string) bool {
 	solutionArchiveFilePath := fmt.Sprintf("/archives/%s-%s.iso", nsa.name, nsa.version)
 	targetPodName := controllerPodNameByNode[nodeName]
-	cmd := exec.Command("kubectl", "exec", "-n", namespace, targetPodName, "--",
+	cmd := toolsCommand(targetPodName,
 		"test", "-f", solutionArchiveFilePath)
 	_, err := utils.Run(cmd)
 	Expect(err).NotTo(HaveOccurred())
@@ -1294,7 +1305,7 @@ func (nsa *NodeSolutionArchiveForTest) fileExistsOnNode(nodeName string) bool {
 func (nsa *NodeSolutionArchiveForTest) fileNotExistsOnNode(nodeName string) bool {
 	solutionArchiveFilePath := fmt.Sprintf("/archives/%s-%s.iso", nsa.name, nsa.version)
 	targetPodName := controllerPodNameByNode[nodeName]
-	cmd := exec.Command("kubectl", "exec", "-n", namespace, targetPodName, "--",
+	cmd := toolsCommand(targetPodName,
 		"test", "-f", solutionArchiveFilePath)
 	_, err := utils.Run(cmd)
 	Expect(err).To(HaveOccurred())
@@ -1338,7 +1349,7 @@ func (nsa *NodeSolutionArchiveForTest) servedStatusOnNode(nodeName string, expec
 func (nsa *NodeSolutionArchiveForTest) mountPointOnNode(nodeName string) (mountPoint string) {
 	targetPodName := controllerPodNameByNode[nodeName]
 
-	cmd := exec.Command("kubectl", "exec", "-n", namespace, targetPodName, "--",
+	cmd := toolsCommand(targetPodName,
 		"sh", "-c", "mount | grep "+nsa.name+"/"+nsa.version+" || true")
 	mountOutput, err := utils.Run(cmd)
 	Expect(err).NotTo(HaveOccurred())
@@ -1364,7 +1375,7 @@ func (nsa *NodeSolutionArchiveForTest) isMountedOnNode(nodeName string) bool {
 	timeout := 1 * time.Minute
 	interval := 1 * time.Second
 	Eventually(func(g Gomega) {
-		cmd := exec.Command("kubectl", "exec", "-n", namespace, targetPodName, "--",
+		cmd := toolsCommand(targetPodName,
 			"sh", "-c", "mount | grep "+nsa.name+"/"+nsa.version+" || true")
 		mountOutput, err := utils.Run(cmd)
 		g.Expect(err).NotTo(HaveOccurred())
@@ -1378,7 +1389,7 @@ func (nsa *NodeSolutionArchiveForTest) isMountedOnNode(nodeName string) bool {
 func (nsa *NodeSolutionArchiveForTest) isNotMountedOnNode(nodeName string) bool {
 	targetPodName := controllerPodNameByNode[nodeName]
 
-	cmd := exec.Command("kubectl", "exec", "-n", namespace, targetPodName, "--",
+	cmd := toolsCommand(targetPodName,
 		"sh", "-c", "mount | grep "+nsa.name+"/"+nsa.version+" || true")
 	mountOutput, err := utils.Run(cmd)
 	Expect(err).NotTo(HaveOccurred())
