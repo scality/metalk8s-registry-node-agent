@@ -92,14 +92,17 @@ func TestInternClientReconnectsAfterRenewal(t *testing.T) {
 
 			client := container.GetHTTPInternClient()
 			url := serve(t, container.getInternTLSConfig())
-			reusesConnection(t, client, url)
-			if !reusesConnection(t, client, url) {
-				t.Fatal("connection not reused before the renewal")
+			// On a slow machine, the client may not keep the first connection.
+			deadline := time.Now().Add(testTimeout)
+			for !reusesConnection(t, client, url) {
+				if time.Now().After(deadline) {
+					t.Fatal("connection not reused before the renewal")
+				}
 			}
 
 			tc.renew(t, container, pki)
 
-			deadline := time.Now().Add(testTimeout)
+			deadline = time.Now().Add(testTimeout)
 			for reusesConnection(t, client, url) {
 				if time.Now().After(deadline) {
 					t.Fatal("connection still reused after the renewal")

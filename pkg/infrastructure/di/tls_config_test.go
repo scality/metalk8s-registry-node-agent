@@ -71,7 +71,9 @@ func serve(t *testing.T, tlsConfig *tls.Config) string {
 	}
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNoContent)
+			// Without a body, the client can put the connection back in its pool before
+			// it returns the response: closing idle connections would fail the request.
+			_, _ = io.WriteString(w, "ok")
 		}),
 		ErrorLog:          log.New(io.Discard, "", 0),
 		ReadHeaderTimeout: testTimeout,
