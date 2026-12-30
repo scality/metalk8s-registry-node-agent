@@ -6,10 +6,13 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"time"
 
 	middleware "github.com/oapi-codegen/nethttp-middleware"
 	"github.com/scality/metalk8s-registry-node-agent/pkg/presentation/http/intern"
 )
+
+const httpServerIdleTimeout = 2 * time.Minute
 
 func (c *Container) GetHTTPInternServer() *http.Server {
 	if c.httpInternServer == nil {
@@ -59,9 +62,10 @@ func (c *Container) GetHTTPInternServer() *http.Server {
 		)
 
 		c.httpInternServer = &http.Server{
-			Handler:   mainRouter,
-			Addr:      c.config.Intern.Addr,
-			TLSConfig: c.getInternTLSConfig(),
+			Handler:     mainRouter,
+			Addr:        c.config.Intern.Addr,
+			TLSConfig:   c.getInternTLSConfig(),
+			IdleTimeout: httpServerIdleTimeout,
 		}
 	}
 

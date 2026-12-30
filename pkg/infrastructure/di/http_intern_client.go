@@ -4,23 +4,38 @@ package di
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/scality/metalk8s-registry-node-agent/pkg/presentation/http/intern"
 )
 
+const (
+	httpClientIdleConnTimeout = 2 * time.Minute
+	httpClientMaxIdleConns    = 100
+)
+
 func (c *Container) GetHTTPInternClient() *http.Client {
 	if c.httpInternClient == nil {
-		transport := &http.Transport{}
+		transport := &http.Transport{
+			MaxIdleConns:    httpClientMaxIdleConns,
+			IdleConnTimeout: httpClientIdleConnTimeout,
+		}
 		if c.InternTLSClientConfig != nil {
 			// A config set from outside (tests) keeps its own server check.
 			transport.TLSClientConfig = c.InternTLSClientConfig
 		} else {
 			transport.DialTLSContext = c.getInternServerCAWatcher().DialTLSContext(c.getInternTLSClientConfig())
+			// Certificates are checked only when a connection opens, so a renewal closes the idle ones.
+			c.getInternServerCAWatcher().RegisterCallback(transport.CloseIdleConnections)
+			c.getInternClientCertWatcher().RegisterCallback(func(tls.Certificate) {
+				transport.CloseIdleConnections()
+			})
 		}
 		c.httpInternClient = &http.Client{Transport: transport}
 	}
